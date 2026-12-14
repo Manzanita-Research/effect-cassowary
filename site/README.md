@@ -25,6 +25,16 @@ The separate [browser test](test/browser.test.ts) checks the production build in
 
 The build writes the library, Effect and font license notices to `site/dist/NOTICE.txt`.
 
+## Social card
+
+Edit [social-card.html](social-card.html) and render the PNG from the repository root with Chrome installed.
+
+```sh
+npx playwright-core screenshot --channel chrome --viewport-size 1200,630 site/social-card.html site/public/effect-cassowary.png
+```
+
+Commit the PNG with the source. After `npm run site:build`, `npm run site:browser` checks the static Open Graph and Twitter tags with JavaScript disabled and verifies the image dimensions.
+
 ## Deploy with Alchemy
 
 The [production stack](../deploy/alchemy.run.ts) uses the existing Cloudflare zone for `manzanita.dev`. It creates a static Worker named `effect-cassowary`, binds `cassowary.manzanita.dev`, and disables workers.dev and preview URLs. Only the files in `site/dist` are served.
