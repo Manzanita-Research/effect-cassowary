@@ -16,7 +16,14 @@ npm run site:build
 npm run site:browser
 ```
 
-The browser check runs the production build in headless Chrome. It starts and stops a local preview server. Set `SCREENSHOTS` to a directory for screenshots or `SITE_URL` to verify a live deployment. The production build writes the library, Effect and font license notices to `site/dist/NOTICE.txt`.
+`site:test` runs two scoped Effect UI suites against the same component the site mounts.
+
+- [Scenes](test/scene.test.ts) use `HtmlScene` to interact with the rendered controls by accessible name, check the displayed values and resolve the clipboard command.
+- [Stories](test/story.test.ts) use `Story` to send messages, inspect model transitions and replay each combination of constraints.
+
+The separate [browser test](test/browser.test.ts) checks the production build in Chrome. It covers pointer capture, touch, focus, clipboard access, font loading, layout and console errors. It starts and stops a local preview server unless `SITE_URL` points to a deployment.
+
+The build writes the library, Effect and font license notices to `site/dist/NOTICE.txt`.
 
 ## Deploy with Alchemy
 

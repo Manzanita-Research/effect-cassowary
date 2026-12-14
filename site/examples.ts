@@ -1,9 +1,9 @@
 import { Result, Schema as S } from "effect"
 import * as C from "@manzanita/effect-cassowary"
 
-export const Scene = S.Literals(["quad", "split", "space"])
-export type Scene = typeof Scene.Type
-export const scenes = {
+export const Example = S.Literals(["quad", "split", "space"])
+export type Example = typeof Example.Type
+export const examples = {
   quad: {
     name: "Quadrilateral",
     rows: ["A", "B", "C", "D"],
@@ -34,32 +34,27 @@ export const scenes = {
 } as const
 
 export const Frame = S.Struct({
-  scene: Scene,
+  example: Example,
   rules: S.Array(S.String),
   locks: S.Array(S.String),
   values: C.Solution,
   problem: C.Problem,
 })
 export type Frame = typeof Frame.Type
-type Settings = Pick<Frame, "scene" | "rules" | "locks" | "values">
+type Settings = Pick<Frame, "example" | "rules" | "locks" | "values">
 export const toggle = (keys: readonly string[], key: string) =>
   keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]
 
-function constraints({ scene, rules, locks, values }: Settings) {
+function constraints({ example, rules, locks, values }: Settings) {
   const required: C.Constraint[] = []
-  function rule(
-    label: string,
-    coefficients: C.Solution,
-    relation: C.Constraint["relation"],
-    rhs: number,
-  ) {
+  function rule(label: string, coefficients: C.Solution, relation: C.Constraint["relation"], rhs: number) {
     required.push({ label, coefficients, relation, rhs })
   }
   const bounds = (key: string, min: number, max: number) => {
     rule(key + " ≥ " + min, { [key]: 1 }, ">=", min)
     rule(key + " ≤ " + max, { [key]: 1 }, "<=", max)
   }
-  const { rows, fields } = scenes[scene]
+  const { rows, fields } = examples[example]
   for (const row of rows)
     for (const field of fields) {
       const key = row + field
@@ -67,7 +62,7 @@ function constraints({ scene, rules, locks, values }: Settings) {
       else bounds(key, 48, field === "x" ? 752 : 392)
       if (locks.includes(row)) rule("Locked " + row, { [key]: 1 }, "=", values[key])
     }
-  if (scene === "quad") {
+  if (example === "quad") {
     for (const [axis, first, last] of [
       ["x", "AD", "BC"],
       ["y", "AB", "DC"],
@@ -85,7 +80,7 @@ function constraints({ scene, rules, locks, values }: Settings) {
           rule(align + " " + edge, { [a]: 1, [b]: -1 }, "=", 0)
       }
     }
-  } else if (scene === "split") {
+  } else if (example === "split") {
     rule("Total width", { Awidth: 1, Bwidth: 1, Cwidth: 1 }, "=", 616)
     if (rules.includes("Match outer widths")) rule("Matching sides", { Awidth: 1, Cwidth: -1 }, "=", 0)
     if (rules.includes("Center at least 240")) rule("Center minimum", { Bwidth: 1 }, ">=", 240)
@@ -111,7 +106,7 @@ function constraints({ scene, rules, locks, values }: Settings) {
 // Pointer targets are preferences. Numeric entries must be exact, so a rejected
 // entry can explain the conflict without replacing the last feasible drawing.
 export function fit(model: Settings, targets: C.Solution = {}, exact?: C.Constraint) {
-  const { rows, fields } = scenes[model.scene]
+  const { rows, fields } = examples[model.example]
   const stays = rows.flatMap((row) =>
     fields.map((field) => {
       const variable = row + field
@@ -128,8 +123,7 @@ export function fit(model: Settings, targets: C.Solution = {}, exact?: C.Constra
     const base = yield* C.compile(required)
     if (exact) {
       const edit = yield* base.pipe(C.tryEdit(exact, stays))
-      if (edit._tag === "Rejected")
-        return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts }))
+      if (edit._tag === "Rejected") return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts }))
       return { ...model, values: edit.values, problem: { required: [...required, exact], stays } }
     }
     const values = yield* base.pipe(C.suggest(stays))
@@ -137,9 +131,9 @@ export function fit(model: Settings, targets: C.Solution = {}, exact?: C.Constra
   })
 }
 
-export function initial(scene: Scene): Frame {
-  const { start, defaults } = scenes[scene]
-  return Result.getOrThrow(fit({ scene, locks: [], rules: defaults, values: start }))
+export function initial(example: Example): Frame {
+  const { start, defaults } = examples[example]
+  return Result.getOrThrow(fit({ example, locks: [], rules: defaults, values: start }))
 }
 
 export function source(problem: C.Problem) {

@@ -34,7 +34,7 @@
     "prepack": "npm run build",
     "site:dev": "npm run build && vite site",
     "site:build": "npm run build && tsc -p site && vite build site && node site/notices.mjs",
-    "site:test": "npm run build && node --test site/*.test.ts",
-    "site:browser": "node site/browser.mjs"
+    "site:test": "npm run build && node --test site/test/scene.test.ts site/test/story.test.ts",
+    "site:browser": "node --test site/test/browser.test.ts"
   }
 }

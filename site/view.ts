@@ -1,8 +1,7 @@
 import type { Html } from "effect/ui/html"
 import { diagram, format } from "./diagram.ts"
 import { M, type Model, type Msg } from "./playground.ts"
-import { Scene, scenes, source } from "./scene.ts"
-import { version } from "../package.json"
+import { Example, examples, source } from "./examples.ts"
 
 type H = Html.H<Msg>
 const repo = "https://github.com/Manzanita-Research/effect-cassowary"
@@ -35,7 +34,7 @@ const icon = (h: H, name: keyof typeof paths) =>
     .children(h.path.attr("d", paths[name]))
 
 const pressed = (yes: boolean) => ({ "aria-pressed": yes ? "true" : "false" }) as const
-function header(h: H) {
+function header(h: H, version: string) {
   return h.header.children(
     h.div.class("wrap", "mast").children(
       h.div.class("brand").children(
@@ -55,10 +54,10 @@ function header(h: H) {
 }
 
 function inspector(h: H, m: Model) {
-  const { scene, locks, values, rules } = m.frame
-  const config = scenes[scene]
+  const { example, locks, values, rules } = m.frame
+  const config = examples[example]
   const header = (name: string) => h.span.class("field-title").children(name)
-  return h.aside.key(scene).children(
+  return h.aside.key(example).children(
     h.section.class("rules").children(
       h.h2("Constraints"),
       config.rules.map((rule) =>
@@ -73,10 +72,10 @@ function inspector(h: H, m: Model) {
       ),
     ),
     h.section.class("values").children(
-      h.h2(scene === "split" ? "Columns" : "Points"),
+      h.h2(example === "split" ? "Columns" : "Points"),
       h.div
         .class("value-row", "titles")
-        .children(header(scene === "split" ? "ID" : "Point"), config.fields.map(header), header("Lock")),
+        .children(header(example === "split" ? "ID" : "Point"), config.fields.map(header), header("Lock")),
       config.rows.map((row) => {
         const locked = locks.includes(row)
         const name = (locked ? "Unlock " : "Lock ") + row
@@ -138,10 +137,10 @@ function code(h: H, m: Model) {
     )
 }
 
-export function view(h: H, m: Model) {
-  const { scene, values, problem } = m.frame
+export function view(h: H, m: Model, version: string) {
+  const { example, values, problem } = m.frame
   return h.div.children(
-    header(h),
+    header(h, version),
     h.main.class("wrap").children(
       h.div
         .class("intro")
@@ -155,17 +154,17 @@ export function view(h: H, m: Model) {
             .class("tabs")
             .attrs({ role: "group", "aria-label": "Examples" })
             .children(
-              Scene.literals.map((key) =>
+              Example.literals.map((key) =>
                 h.button
                   .key(key)
-                  .attrs(pressed(scene === key))
-                  .disabled(scene === key)
-                  .on("click", M.Select({ scene: key }))
-                  .children(icon(h, key), scenes[key].name),
+                  .attrs(pressed(example === key))
+                  .disabled(example === key)
+                  .on("click", M.Select({ example: key }))
+                  .children(icon(h, key), examples[key].name),
               ),
             ),
           h.div.class("actions").children(
-            h.button.class("reset").on("click", M.Select({ scene })).children(icon(h, "reset"), "Reset"),
+            h.button.class("reset").on("click", M.Select({ example })).children(icon(h, "reset"), "Reset"),
             h.button
               .class("view-code")
               .attrs(pressed(m.code))
@@ -176,7 +175,7 @@ export function view(h: H, m: Model) {
         h.div.class("workspace").children(
           h.section
             .class("stage")
-            .attrs({ "aria-label": scenes[scene].name + " example" })
+            .attrs({ "aria-label": examples[example].name + " example" })
             .children(
               m.code ? code(h, m) : diagram(h, m),
               h.div
@@ -188,9 +187,9 @@ export function view(h: H, m: Model) {
                     h.span(
                       m.code
                         ? "This code reproduces the current solution."
-                        : scene === "quad" && !m.frame.rules.includes("Connect midpoints")
+                        : example === "quad" && !m.frame.rules.includes("Connect midpoints")
                           ? "Try horizontal and vertical edges together to make a rectangle."
-                          : scenes[scene].hint,
+                          : examples[example].hint,
                     ),
                   ],
                   !!m.error &&
