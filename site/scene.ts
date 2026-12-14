@@ -11,7 +11,7 @@ export const scenes = {
     rules: ["Connect midpoints", "Horizontal edges", "Vertical edges"],
     defaults: ["Connect midpoints"],
     start: { Ax: 202, Ay: 64, Bx: 678, By: 130, Cx: 542, Cy: 378, Dx: 94, Dy: 300 },
-    hint: "The yellow shape joins the four midpoints. It stays a parallelogram as you drag.",
+    hint: "The pink shape joins the four midpoints. It stays a parallelogram as you drag.",
   },
   split: {
     name: "Split layout",

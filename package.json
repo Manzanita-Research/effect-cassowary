@@ -22,8 +22,6 @@
     "effect": "^4.2.1"
   },
   "devDependencies": {
-    "@fontsource-variable/geist": "^5.3.1",
-    "@fontsource-variable/geist-mono": "^5.3.1",
     "@types/node": "^24.0.0",
     "effect": "4.2.1",
     "playwright-core": "^1.66.0",

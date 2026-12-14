@@ -6,6 +6,8 @@ To see a conflict, lock A and B in the initial quadrilateral and enable **Horizo
 
 ## Run locally
 
+The site serves [Basel Optical](https://basel.manzanita.dev) 0.103 from `site/fonts`. The original variable webfont includes weight and optical size axes and is distributed under the [SIL Open Font License](fonts/OFL.txt).
+
 From the repository root, use Node 24 or 26 and run `npm ci` and `npm run site:dev`. Restart the command after editing the library to rebuild its exports.
 
 ```sh

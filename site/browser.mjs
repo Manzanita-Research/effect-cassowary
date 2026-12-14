@@ -26,9 +26,11 @@ try {
   const goto = async (p) => {
     await p.goto(base || "http://127.0.0.1:5362/")
     await p.getByRole("heading", { name: "Constraint playground" }).waitFor()
-    await p.evaluate(async () => {
+    const hasBasel = await p.evaluate(async () => {
       await document.fonts.ready
+      return [...document.fonts].some((face) => face.family === "Basel" && face.status === "loaded")
     })
+    assert.ok(hasBasel, "Basel webfont failed to load")
   }
   const shot = async (name) => {
     if (output) await page.screenshot({ path: join(output, name + ".png"), fullPage: true })

@@ -51,6 +51,7 @@ function quad(h: H, v: Solution, midpoints: boolean) {
   const edges = ["AB", "BC", "CD", "DA"]
   return [
     h.path.class("outer").attr("d", path(rows)),
+    midpoints && h.path.class("corners").attr("d", path(["AB", "B", "BC"]) + path(["CD", "D", "DA"])),
     midpoints && h.path.class("inner").attr("d", path(edges)),
     ...edges.map(
       (k) =>
@@ -88,7 +89,7 @@ function spacing(h: H, v: Solution) {
       const x = v[row + "x"],
         gap = v[rows[i + 1] + "x"] - x
       return h.g.children(
-        h.circle.class("disc", i % 2 === 1 && "alternate").attrs({ cx: String(x), cy: "220", r: "30" }),
+        h.circle.class("disc", "disc-" + row).attrs({ cx: String(x), cy: "220", r: "30" }),
         h.path.class("guide").attr("d", "M" + x + " 261v64"),
         i < 3 && h.path.class("ruler").attr("d", "M" + x + " 311h" + gap),
         i < 3 &&
