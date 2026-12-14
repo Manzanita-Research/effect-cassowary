@@ -25,3 +25,23 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm pack --dry-run
+
+  playground:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            deploy/package-lock.json
+      - run: npm ci
+      - run: npm run site:test
+      - run: npm run site:build
+      - run: npm run site:browser
+      - run: npm ci --prefix deploy
+      - run: npm run check --prefix deploy

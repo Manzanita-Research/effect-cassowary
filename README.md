@@ -2,6 +2,8 @@
 
 Solve linear constraints in TypeScript with [Effect](https://effect.website). Set hard limits, give each variable a preferred value, and try edits against the same set of rules. When rules conflict, the solver returns the labels of the ones involved.
 
+[Open the constraint playground](https://cassowary.manzanita.dev) to drag a quadrilateral, resize three columns or space points along a line. Choose **View code** to copy the TypeScript that reproduces the current solution.
+
 ## Install
 
 The [v0.2.0 release](https://github.com/Manzanita-Research/effect-cassowary/releases/tag/v0.2.0) includes an ESM package with TypeScript declarations. Effect is its only peer dependency.
