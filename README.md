@@ -4,10 +4,10 @@ Solve linear constraints in TypeScript with [Effect](https://effect.website). Se
 
 ## Install
 
-The [v0.1.0 release](https://github.com/Manzanita-Research/effect-cassowary/releases/tag/v0.1.0) includes an ESM package with TypeScript declarations. Effect is its only peer dependency.
+The [v0.2.0 release](https://github.com/Manzanita-Research/effect-cassowary/releases/tag/v0.2.0) includes an ESM package with TypeScript declarations. Effect is its only peer dependency.
 
 ```sh
-npm install 'effect@^4.2.1' https://github.com/Manzanita-Research/effect-cassowary/releases/download/v0.1.0/manzanita-effect-cassowary-0.1.0.tgz
+npm install 'effect@^4.2.1' https://github.com/Manzanita-Research/effect-cassowary/releases/download/v0.2.0/manzanita-effect-cassowary-0.2.0.tgz
 ```
 
 ## Fit a shape into a fixed span
@@ -15,10 +15,10 @@ npm install 'effect@^4.2.1' https://github.com/Manzanita-Research/effect-cassowa
 A shape and a gap share 24 units. The gap must be at least 6. We prefer a width of 21 and a gap of 8, and each unit of lost width costs twice as much as a unit of lost gap.
 
 ```ts
-import { Effect } from "effect"
-import { solve } from "@manzanita/effect-cassowary"
+import { Effect, Result } from "effect"
+import * as C from "@manzanita/effect-cassowary"
 
-const fit = solve({
+const layout = {
   required: [
     { label: "span", coefficients: { width: 1, gap: 1 }, relation: "=", rhs: 24 },
     { label: "minimum gap", coefficients: { gap: 1 }, relation: ">=", rhs: 6 },
@@ -27,52 +27,75 @@ const fit = solve({
     { variable: "width", target: 21, weight: 2 },
     { variable: "gap", target: 8, weight: 1 },
   ],
-})
+} satisfies C.Problem
 
-console.log(await Effect.runPromise(fit)) // { width: 18, gap: 6 }
+const fit: C.Solution = await Effect.runPromise(C.solve(layout))
+console.log(fit) // { width: 18, gap: 6 }
+
+const now = C.solveResult(layout)
+if (Result.isSuccess(now)) console.log(now.success) // { width: 18, gap: 6 }
 ```
 
 Each required rule compares a weighted sum of variables with `rhs` using `=`, `<=` or `>=`. The first rule above means `width + gap = 24`. Among feasible solutions, the solver minimizes the sum of `weight × |value − target|` across all stays. Weights are positive and share one priority level.
 
+Both `solve` and `solveResult` validate unknown input with the same strict decoder. Use `solve` to defer work until the Effect runs, or `solveResult` for an immediate synchronous result. `Problem`, `Constraint`, `Preference` and `Solution` each export an Effect Schema and its TypeScript type.
+
 ## Try edits without changing the original
 
-For interactive use, call `compile` once with typed constraints. Each successful `add` returns a new system. Call `suggest` with a fresh set of stays for each edit. Both operations are synchronous and return an Effect `Result`.
+Continue with the imports and layout above. Compile trusted constraints once, then try a width of 19. That leaves only 5 units for the gap. A rejected edit gives back the same system, so the next attempt can start from it.
 
 ```ts
-import { Result } from "effect"
-import { compile } from "@manzanita/effect-cassowary"
-
-const base = Result.getOrThrow(compile([
-  { label: "span", coefficients: { width: 1, gap: 1 }, relation: "=", rhs: 24 },
-  { label: "minimum gap", coefficients: { gap: 1 }, relation: ">=", rhs: 6 },
-]))
-const fixed = Result.getOrThrow(base.add({
-  label: "fixed gap", coefficients: { gap: 1 }, relation: "=", rhs: 10,
-}))
-const stays = [{ variable: "width", target: 15.5, weight: 1 }]
-
-console.log(Result.getOrThrow(fixed.suggest(stays))) // { width: 14, gap: 10 }
-console.log(Result.getOrThrow(base.suggest(stays)))  // { width: 15.5, gap: 8.5 }
-
-const edit = fixed.add({
-  label: "wide", coefficients: { width: 1 }, relation: ">=", rhs: 18,
+const width = (rhs: number): C.Constraint => ({
+  label: "width", coefficients: { width: 1 }, relation: "=", rhs,
 })
-if (Result.isFailure(edit) && edit.failure._tag === "Conflict") {
-  console.log(edit.failure.conflicts) // ["span", "fixed gap", "wide"]
+
+const preview = Result.gen(function* () {
+  const base = yield* C.compile(layout.required)
+  const first = yield* base.pipe(C.tryEdit(width(19), layout.stays))
+  if (first._tag === "Rejected") {
+    console.log(first.conflicts) // ["span", "minimum gap", "width"]
+    return yield* C.tryEdit(first.system, width(16), layout.stays)
+  }
+  return first
+})
+
+if (Result.isSuccess(preview) && preview.success._tag === "Accepted") {
+  console.log(preview.success.values) // { width: 16, gap: 8 }
 }
 ```
 
-Keep an earlier system to undo an addition. To change or remove an arbitrary rule, compile the revised list. Treat input constraints as immutable.
+`tryEdit` returns a `Result<EditOutcome, Unstable>`. Match on `_tag` or use `EditOutcome.$match`. An accepted edit includes the new system and fitted values. A rejected edit includes the original system and conflict labels. Numerical failures stay in the error channel.
+
+## Compose hard constraints
+
+Use `add` when an infeasible rule should fail the computation. Each successful addition creates a new snapshot. Each `suggest` explores fresh preferences from that snapshot.
+
+```ts
+const fixed = C.compile(layout.required).pipe(
+  Result.flatMap(C.add(width(16))),
+  Result.flatMap(C.suggest(layout.stays)),
+)
+
+const same = Result.gen(function* () {
+  const base = yield* C.compile(layout.required)
+  const child = yield* C.add(base, width(16))
+  return yield* child.suggest(layout.stays)
+})
+```
+
+Both forms produce the same solution. The v0.1 methods `system.add(rule)` and `system.suggest(stays)` still work. Keep an earlier system to undo an addition. To change or remove an arbitrary rule, compile the revised list. Treat input constraints as immutable.
 
 ## Validation and failures
 
-Use `solve` for unknown input. It validates the full problem with Effect Schema. The package also exports the `Problem`, `Constraint` and `Preference` schemas. The synchronous API assumes valid inputs.
-
 | Failure | Meaning |
 | --- | --- |
-| `SchemaError` | Invalid input to `solve`, including non-finite numbers, extra fields or non-positive weights. |
-| `Conflict` | Required rules are infeasible. The `conflicts` array identifies an irreducible subset. Dropping any one rule from that subset makes the subset feasible. Use distinct labels to tell rules apart. |
-| `Unstable` | The solver could not establish a reliable result. Inspect `reason` for numeric issues or the pivot limit. |
+| `SchemaError` | Invalid input to `solve` or `solveResult`, including non-finite numbers, extra fields or non-positive weights. An invalid pivot budget also fails validation in `compile`. |
+| `Conflict` | Required rules are infeasible. Dropping any one rule from the reported subset makes that subset feasible. Use distinct labels to tell rules apart. |
+| `Unstable` | The solver could not establish a reliable result. Branch on `code` and use `reason` for display. |
+
+The solver reports `NonFinite` for arithmetic overflow or a non-finite result, `PrecisionLoss` for a violated residual tolerance, `Unbounded` when the objective can improve but no row can leave the basis, and `PivotLimit` when another pivot would exceed the budget. Legacy errors constructed or decoded with only a reason receive `Unspecified`.
+
+Set `maxPivots` on a problem or pass `compile(required, { maxPivots: 100 })` to lower the default limit of 10,000. Each optimization pass has its own budget, including feasibility checks during conflict reporting. A budget of zero permits solutions that require no pivots. Total work can span multiple passes.
 
 ## Scope
 
