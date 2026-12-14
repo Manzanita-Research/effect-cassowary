@@ -1,6 +1,6 @@
 {
   "name": "@manzanita/effect-cassowary",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Incremental linear constraints and weighted stays with Effect",
   "license": "MIT",
   "repository": {

@@ -102,7 +102,14 @@ export function build(cs: readonly Constraint[], maxPivots: number) {
 }
 export function optimize(state: State, stays: readonly Preference[]) {
   const cost: Row = { value: 0, terms: new Map() }
-  for (const p of stays) {
+  // Keep small positive weights visible to the tableau's zero test. A
+  // common scale preserves the primary objective and its set of optima.
+  const least = stays.reduce((w, p) => Math.min(w, p.weight), 1)
+  const scale = least <= tolerance ? least : 1
+  const ordered = stays.toSorted((a, b) =>
+    a.variable < b.variable ? -1 : a.variable > b.variable ? 1 : a.target - b.target || a.weight - b.weight,
+  )
+  for (const p of ordered) {
     const id = variable(state, p.variable)
     const row: Row = { value: -p.target, terms: new Map([[id, 1]]) }
     const basic = state.basis.get(id)
@@ -111,16 +118,37 @@ export function optimize(state: State, stays: readonly Preference[]) {
       below = --state.last
     term(row, above, -1)
     term(row, below, 1)
-    term(cost, above, p.weight)
-    term(cost, below, p.weight)
-    // A free external first. Otherwise start at its current residual.
-    insert(state, row, basic ? (row.value < 0 ? below : above) : id, cost)
+    term(cost, above, p.weight / scale)
+    term(cost, below, p.weight / scale)
+    // Substitution can expose a different free variable. Use it to meet
+    // this target before introducing a nonzero error into the basis.
+    const free = Array.from(row.terms.keys()).find((key) => key >= 0)
+    insert(state, row, free ?? (row.value < 0 ? below : above), cost)
   }
-  return minimize(state, cost)
+  const names = [...new Set(ordered.map((p) => p.variable))]
+  return minimize(state, cost, names.map((name) => variable(state, name)))
 }
 const nonFinite = (reason: string) => Result.fail(new Unstable({ code: "NonFinite", reason }))
 
-function minimize(state: State, cost: Row): Result.Result<Solution, Unstable> {
+// Only zero-cost directions can improve a secondary objective. For each
+// column, its first nonzero coefficient in name order decides the sign.
+// Keep Bland's ordering among eligible columns without perturbing weights.
+function tieColumn(state: State, cost: Row, secondary: readonly number[]) {
+  const fixed = new Set(cost.terms.keys())
+  let entering = 0
+  for (const key of secondary) {
+    const row = state.basis.get(key)
+    if (!row) continue
+    for (const [id, n] of row.terms) {
+      if (fixed.has(id)) continue
+      if (n < -tolerance && id < entering) entering = id
+      fixed.add(id)
+    }
+  }
+  return entering
+}
+
+function minimize(state: State, cost: Row, secondary: readonly number[] = []): Result.Result<Solution, Unstable> {
   // Bland's ordering on restricted ids prevents zero-step pivot cycles.
   for (let pivots = 0; ; pivots++) {
     if (!Number.isFinite(cost.value)) return nonFinite("Non-finite objective")
@@ -129,6 +157,7 @@ function minimize(state: State, cost: Row): Result.Result<Solution, Unstable> {
       if (!Number.isFinite(n)) return nonFinite("Non-finite objective coefficient")
       if (n < -tolerance && id < entering) entering = id
     }
+    if (!entering && secondary.length) entering = tieColumn(state, cost, secondary)
     if (!entering) {
       const values = Object.fromEntries(
         Array.from(state.ids, ([name, id]) => [name, state.basis.get(id)?.value ?? 0]),
