@@ -1,0 +1,175 @@
+import { Result, Schema as S } from "effect"
+import * as C from "@manzanita/effect-cassowary"
+
+export const Scene = S.Literals(["quad", "split", "space"])
+export type Scene = typeof Scene.Type
+export const scenes = {
+  quad: {
+    name: "Quadrilateral",
+    rows: ["A", "B", "C", "D"],
+    fields: ["x", "y"],
+    rules: ["Connect midpoints", "Horizontal edges", "Vertical edges"],
+    defaults: ["Connect midpoints"],
+    start: { Ax: 202, Ay: 64, Bx: 678, By: 130, Cx: 542, Cy: 378, Dx: 94, Dy: 300 },
+    hint: "The pink shape joins the four midpoints. It stays a parallelogram as you drag.",
+  },
+  split: {
+    name: "Split layout",
+    rows: ["A", "B", "C"],
+    fields: ["width"],
+    rules: ["Match outer widths", "Center at least 240", "Left at least 180"],
+    defaults: ["Center at least 240"],
+    start: { Awidth: 170, Bwidth: 298, Cwidth: 148 },
+    hint: "Drag a divider. The three widths always add up to 616 units.",
+  },
+  space: {
+    name: "Spacing",
+    rows: ["A", "B", "C", "D"],
+    fields: ["x"],
+    rules: ["Equal spacing", "Center group", "At least 144 apart"],
+    defaults: ["Equal spacing"],
+    start: { Ax: 115, Bx: 305, Cx: 495, Dx: 685 },
+    hint: "Drag a point to redistribute the gaps. Lock a point to hold it still.",
+  },
+} as const
+
+export const Frame = S.Struct({
+  scene: Scene,
+  rules: S.Array(S.String),
+  locks: S.Array(S.String),
+  values: C.Solution,
+  problem: C.Problem,
+})
+export type Frame = typeof Frame.Type
+type Settings = Pick<Frame, "scene" | "rules" | "locks" | "values">
+export const toggle = (keys: readonly string[], key: string) =>
+  keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]
+
+function constraints({ scene, rules, locks, values }: Settings) {
+  const required: C.Constraint[] = []
+  function rule(
+    label: string,
+    coefficients: C.Solution,
+    relation: C.Constraint["relation"],
+    rhs: number,
+  ) {
+    required.push({ label, coefficients, relation, rhs })
+  }
+  const bounds = (key: string, min: number, max: number) => {
+    rule(key + " ≥ " + min, { [key]: 1 }, ">=", min)
+    rule(key + " ≤ " + max, { [key]: 1 }, "<=", max)
+  }
+  const { rows, fields } = scenes[scene]
+  for (const row of rows)
+    for (const field of fields) {
+      const key = row + field
+      if (field === "width") rule(key + " ≥ 80", { [key]: 1 }, ">=", 80)
+      else bounds(key, 48, field === "x" ? 752 : 392)
+      if (locks.includes(row)) rule("Locked " + row, { [key]: 1 }, "=", values[key])
+    }
+  if (scene === "quad") {
+    for (const [axis, first, last] of [
+      ["x", "AD", "BC"],
+      ["y", "AB", "DC"],
+    ]) {
+      for (const a of first)
+        for (const b of last)
+          rule(a + " before " + b + " on " + axis, { [b + axis]: 1, [a + axis]: -1 }, ">=", 72)
+      for (const edge of ["AB", "BC", "CD", "DA"]) {
+        const a = edge[0] + axis,
+          b = edge[1] + axis
+        if (rules.includes("Connect midpoints"))
+          rule(edge + " midpoint " + axis, { [edge + axis]: 2, [a]: -1, [b]: -1 }, "=", 0)
+        const align = axis === "x" ? "Vertical edges" : "Horizontal edges"
+        if (rules.includes(align) && (axis === "x" ? ["BC", "DA"] : ["AB", "CD"]).includes(edge))
+          rule(align + " " + edge, { [a]: 1, [b]: -1 }, "=", 0)
+      }
+    }
+  } else if (scene === "split") {
+    rule("Total width", { Awidth: 1, Bwidth: 1, Cwidth: 1 }, "=", 616)
+    if (rules.includes("Match outer widths")) rule("Matching sides", { Awidth: 1, Cwidth: -1 }, "=", 0)
+    if (rules.includes("Center at least 240")) rule("Center minimum", { Bwidth: 1 }, ">=", 240)
+    if (rules.includes("Left at least 180")) rule("Left minimum", { Awidth: 1 }, ">=", 180)
+  } else {
+    for (const edge of ["AB", "BC", "CD"]) {
+      rule(
+        edge + " gap",
+        { [edge[1] + "x"]: 1, [edge[0] + "x"]: -1 },
+        ">=",
+        rules.includes("At least 144 apart") ? 144 : 64,
+      )
+    }
+    if (rules.includes("Equal spacing")) {
+      rule("AB = BC", { Ax: 1, Bx: -2, Cx: 1 }, "=", 0)
+      rule("BC = CD", { Bx: 1, Cx: -2, Dx: 1 }, "=", 0)
+    }
+    if (rules.includes("Center group")) rule("Centered", { Ax: 1, Dx: 1 }, "=", 800)
+  }
+  return required
+}
+
+// Pointer targets are preferences. Numeric entries must be exact, so a rejected
+// entry can explain the conflict without replacing the last feasible drawing.
+export function fit(model: Settings, targets: C.Solution = {}, exact?: C.Constraint) {
+  const { rows, fields } = scenes[model.scene]
+  const stays = rows.flatMap((row) =>
+    fields.map((field) => {
+      const variable = row + field
+      const target = targets[variable]
+      return {
+        variable,
+        target: target ?? model.values[variable],
+        weight: target !== undefined ? 100 : field === "width" && row !== "B" ? 2 : 1,
+      }
+    }),
+  )
+  const required = constraints(model)
+  return Result.gen(function* () {
+    const base = yield* C.compile(required)
+    if (exact) {
+      const edit = yield* base.pipe(C.tryEdit(exact, stays))
+      if (edit._tag === "Rejected")
+        return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts }))
+      return { ...model, values: edit.values, problem: { required: [...required, exact], stays } }
+    }
+    const values = yield* base.pipe(C.suggest(stays))
+    return { ...model, values, problem: { required, stays } }
+  })
+}
+
+export function initial(scene: Scene): Frame {
+  const { start, defaults } = scenes[scene]
+  return Result.getOrThrow(fit({ scene, locks: [], rules: defaults, values: start }))
+}
+
+export function source(problem: C.Problem) {
+  const rows = problem.required.map(({ label, coefficients, relation, rhs }) => {
+    const terms = Object.entries(coefficients)
+      .map(([key, n]) => key + ": " + n)
+      .join(", ")
+    return `    rule(${JSON.stringify(label)}, { ${terms} }, "${relation}", ${rhs}),`
+  })
+  const stays = problem.stays.map(
+    ({ variable, target, weight }) =>
+      `    { variable: "${variable}", target: ${target}, weight: ${weight} },`,
+  )
+  return [
+    'import { Result } from "effect"',
+    'import { solveResult, type Constraint } from "@manzanita/effect-cassowary"',
+    "",
+    "const rule = (label: string, coefficients: Record<string, number>,",
+    '  relation: Constraint["relation"], rhs: number): Constraint =>',
+    "  ({ label, coefficients, relation, rhs })",
+    "",
+    "const result = solveResult({",
+    "  required: [",
+    ...rows,
+    "  ],",
+    "  stays: [",
+    ...stays,
+    "  ],",
+    "})",
+    "",
+    "console.log(Result.getOrThrow(result))",
+  ].join("\n")
+}
