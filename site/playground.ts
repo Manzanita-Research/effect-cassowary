@@ -1,6 +1,6 @@
 import { Effect, Result, Schema as S } from "effect"
 import { Command, UiSchema } from "effect/ui"
-import { fit, Frame, initial, Scene, toggle } from "./scene.ts"
+import { fit, Frame, initial, Example, toggle } from "./examples.ts"
 
 const pointer = { x: S.Number, y: S.Number, pointerId: S.Number }
 const Drag = S.Struct({ ...pointer, row: S.String, before: Frame })
@@ -15,7 +15,7 @@ export const Model = S.Struct({
 })
 export type Model = typeof Model.Type
 export const M = UiSchema.TaggedEnum({
-  Select: { scene: Scene },
+  Select: { example: Example },
   Toggle: { rule: S.String },
   Lock: { row: S.String },
   Start: { ...pointer, row: S.String },
@@ -39,8 +39,8 @@ export const copyCode = Command.make("CopyCode", { args: { text: S.String } }, (
     }),
   ),
 )
-export function start(scene: Scene): Model {
-  return { frame: initial(scene), drag: null, draft: null, error: "", code: false, copy: "" }
+export function start(example: Example): Model {
+  return { frame: initial(example), drag: null, draft: null, error: "", code: false, copy: "" }
 }
 
 function apply(model: Model, result: ReturnType<typeof fit>): Model {
@@ -57,12 +57,12 @@ function move(model: Model, base: Frame, row: string, dx: number, dy: number): M
   if (base.locks.includes(row)) return model
   const v = base.values
   const target: Record<string, number> = {}
-  if (base.scene === "split") {
+  if (base.example === "split") {
     const key = row + "width"
     target[key] = Math.round(v[key] + (row === "A" ? dx : -dx))
   } else {
     target[row + "x"] = Math.round(v[row + "x"] + dx)
-    if (base.scene === "quad") target[row + "y"] = Math.round(v[row + "y"] + dy)
+    if (base.example === "quad") target[row + "y"] = Math.round(v[row + "y"] + dy)
   }
   return apply(model, fit(base, target))
 }
@@ -71,7 +71,7 @@ export function update(m: Model, msg: Msg): Model {
   const { frame, drag, draft } = m
   switch (msg._tag) {
     case "Select":
-      return start(msg.scene)
+      return start(msg.example)
     case "Lock":
       return apply(m, fit({ ...frame, locks: toggle(frame.locks, msg.row) }))
     case "Toggle":

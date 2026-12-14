@@ -12,10 +12,10 @@ function coords({ x, y, pointerId }: Html.PointerPayload) {
 }
 
 function handle(h: H, m: Model, row: string, x: number, y: number, direction: string) {
-  const { locks, scene } = m.frame
+  const { locks, example } = m.frame
   const locked = locks.includes(row)
-  const vertical = scene === "quad"
-  const name = scene === "split" ? "Resize column " + row : "Move point " + row
+  const vertical = example === "quad"
+  const name = example === "split" ? "Resize column " + row : "Move point " + row
   const label = locked ? row + " locked" : name + " with arrow keys"
   return h.button
     .key(row)
@@ -103,7 +103,7 @@ function spacing(h: H, v: Solution) {
 }
 
 export function diagram(h: H, m: Model) {
-  const { scene, values: v, rules } = m.frame
+  const { example, values: v, rules } = m.frame
   return h.div
     .class("paper")
     .children(
@@ -113,13 +113,13 @@ export function diagram(h: H, m: Model) {
           h.svg
             .attrs({ viewBox: "0 0 800 440", "aria-hidden": "true" })
             .children(
-              scene === "quad"
+              example === "quad"
                 ? quad(h, v, rules.includes("Connect midpoints"))
-                : scene === "space"
+                : example === "space"
                   ? spacing(h, v)
                   : split(h, v),
             ),
-          scene === "split"
+          example === "split"
             ? [
                 handle(h, m, "A", 86 + v.Awidth, 220, "divider"),
                 handle(h, m, "C", 714 - v.Cwidth, 220, "divider"),
@@ -130,8 +130,8 @@ export function diagram(h: H, m: Model) {
                   m,
                   row,
                   v[row + "x"],
-                  scene === "quad" ? v[row + "y"] : 220,
-                  scene === "quad" ? ["nw", "ne", "se", "sw"][i] : "up",
+                  example === "quad" ? v[row + "y"] : 220,
+                  example === "quad" ? ["nw", "ne", "se", "sw"][i] : "up",
                 ),
               ),
         ),
