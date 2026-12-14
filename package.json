@@ -1,0 +1,34 @@
+{
+  "name": "@manzanita/effect-cassowary",
+  "version": "0.1.0",
+  "description": "Incremental linear constraints and weighted stays with Effect",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Manzanita-Research/effect-cassowary.git"
+  },
+  "keywords": ["cassowary", "constraints", "effect", "layout", "linear-programming", "typescript"],
+  "type": "module",
+  "sideEffects": false,
+  "files": ["dist"],
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "peerDependencies": {
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "effect": "4.2.1",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test test/*.test.ts",
+    "prepack": "npm run build"
+  }
+}
