@@ -38,24 +38,25 @@ function cases(input, engine) {
   }
   for (const [name, targets] of Object.entries(paths)) {
     const steps = targets.map(input.stays)
-    const start = () => engine.drag(engine.compile(), initial)
-    const move = start()
-    for (const stays of steps) validate(input, move(stays), stays)
-    result[name] = () => {
-      const update = start()
-      return steps.map((stays) => () => update(stays))
+    const start = () => {
+      const drag = engine.drag(engine.compile(), initial)
+      return { initialValues: drag.initialValues, moves: steps.map(drag.prepare) }
     }
+    const { initialValues, moves } = start()
+    validate(input, initialValues, initial)
+    for (const [i, move] of moves.entries()) validate(input, move(), steps[i])
+    result[name] = () => start().moves
   }
 
   validate(input, engine.read(state))
   const add = result.add()
   const added = add()
   validate(input, engine.read(added), [], true)
-  validate(input, engine.drag(added, initial)(initial), initial, true)
+  validate(input, engine.drag(added, initial).initialValues, initial, true)
   const remove = result.remove()
   const removed = remove()
   validate(input, engine.read(removed))
-  validate(input, engine.drag(removed, initial)(initial), initial)
+  validate(input, engine.drag(removed, initial).initialValues, initial)
   const detect = engine.detect()
   assert.equal(detect(), false)
   if (engine.reject) {

@@ -20,8 +20,8 @@ table with the checkout SHA, runtime, OS, CPU and memory.
 | --- | --- | --- | --- |
 | v0.2.0 | [34d7936](https://github.com/Manzanita-Research/effect-cassowary/commit/34d7936937e469ca92de12f9f7395151a213a8df) | fresh `suggest` from compiled snapshot | explicitly recompile remaining rules |
 | v0.2.1 | [4b3a742](https://github.com/Manzanita-Research/effect-cassowary/commit/4b3a74296a9a4d684a3f191337b025076fc4c75c) | fresh `suggest` | named `remove` rebuilds internally |
-| Current | local build | fresh `suggest` | named `remove` rebuilds internally |
-| kiwi.js 1.1.3 | locked dev dependency | retained edit variables | `removeConstraint` |
+| Current | local build | `beginEdit` once, then `suggestValues` on each returned session | named `remove` rebuilds internally |
+| kiwi.js 1.1.3 | locked dev dependency | one edit variable with `suggestValue` | `removeConstraint` |
 
 The harness builds the two releases from Git objects in ignored `bench/dist`
 with the same locked TypeScript and Effect as the checkout. Building requires
@@ -40,8 +40,11 @@ width from 12 through eight targets per trace.
 | inside | 13, 14, 15, 16, 17, 16, 14, 12 |
 | crossing | 18, 19, 16, 8, 4, 2, 6, 12 |
 
-All preferences share one priority. The released solvers minimize weighted
-absolute error. Kiwi encodes strong, medium and weak as finite scalar
+Only the first width is editable. Current uses the default weak priority
+for both the edit and the fixed stays. Kiwi uses a weak edit and fixed
+soft equalities. The releases receive the entire preference list on each
+move. All four minimize the same weighted absolute error. The current
+solver orders priorities strictly. Kiwi encodes them as finite scalar
 multipliers, so mixed levels need not agree with strict lexicographic
 priorities. Multiplying only its weak strength by each weight gives the same
 objective here.
@@ -65,8 +68,10 @@ A failed check stops the run.
   required system. Translation, variable construction and solution reads are
   outside this timer.
 - **inside** and **crossing** time individual pointer updates including a
-  solution record for every variable. Setup and the initial target precede
-  each trace. Kiwi includes `updateVariables` and conversion to a record.
+  solution record for every variable. Registration, the initial solve and
+  preparation of all eight native inputs precede each trace. The preflight
+  checks that initial solution and runs the same updates as the timer.
+  Kiwi includes `updateVariables` and conversion to a record.
 - **add** inserts the feasible hard equality width = 10. **remove** deletes
   it from a prepared pinned system. Both time just the hard change, without
   a preference pass or solution read.

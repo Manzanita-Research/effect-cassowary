@@ -43,8 +43,25 @@ export async function cassowary(name) {
       add: (state) => unwrap(state.add(pin)),
       remove: name === "v0.2.0" ? system : (state) => unwrap(state.remove(pin.id)),
       drag(state, initial) {
-        unwrap(state.suggest(initial))
-        return (stays) => unwrap(state.suggest(stays))
+        if (name !== "current") {
+          return {
+            initialValues: unwrap(state.suggest(initial)),
+            prepare: (stays) => () => unwrap(state.suggest(stays)),
+          }
+        }
+        // All preferences use the default weak priority. Only width0 changes.
+        const [edit, ...stays] = initial
+        let session = unwrap(state.beginEdit({ variables: [edit], stays }))
+        return {
+          initialValues: session.values,
+          prepare([{ variable, target }]) {
+            const targets = { [variable]: target }
+            return () => {
+              session = unwrap(session.suggestValues(targets))
+              return session.values
+            }
+          },
+        }
       },
       detect() {
         const base = Option.getOrThrow(unwrap(tableau.build(required, pivotLimit)))
@@ -98,14 +115,21 @@ export function kiwiSolver({ required, pin, invalid }) {
       solver.removeConstraint(added)
       return solver
     },
-    drag(solver, initial) {
-      for (const p of initial) {
-        solver.addEditVariable(variable(p.variable), p.weight * kiwi.Strength.weak)
-        solver.suggestValue(variable(p.variable), p.target)
+    drag(solver, [edit, ...stays]) {
+      const width = variable(edit.variable)
+      solver.addEditVariable(width, edit.weight * kiwi.Strength.weak)
+      for (const p of stays) {
+        solver.addConstraint(new kiwi.Constraint(
+          variable(p.variable), kiwi.Operator.Eq, p.target, p.weight * kiwi.Strength.weak,
+        ))
       }
-      return ([first]) => {
-        solver.suggestValue(variable(first.variable), first.target)
-        return read(solver)
+      solver.suggestValue(width, edit.target)
+      return {
+        initialValues: read(solver),
+        prepare: ([{ target }]) => () => {
+          solver.suggestValue(width, target)
+          return read(solver)
+        },
       }
     },
     detect() {
