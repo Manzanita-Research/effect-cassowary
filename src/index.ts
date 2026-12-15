@@ -12,7 +12,6 @@ import {
   type Solution,
   Unstable,
 } from "./model.js"
-import { checkSolution } from "./solution.js"
 import { build, constrain, copy, optimize, orderedSoft, type State, unconstrain } from "./tableau.js"
 
 export { beginEdit, EditOptions, type EditSession, endEdit, suggestValues } from "./edit.js"
@@ -140,10 +139,7 @@ function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly 
     },
     suggest(stays) {
       if (!validStays(stays)) return invalid("Invalid preferences")
-      return Result.gen(function* () {
-        const values = yield* optimize(copy(state), stays, soft)
-        return yield* checkSolution(values, rules)
-      })
+      return optimize(state, stays, soft, rules)
     },
   }
   const source: Snapshot = {
