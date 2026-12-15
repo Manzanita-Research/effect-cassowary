@@ -79,10 +79,3 @@ export class Unstable extends S.TaggedError<Unstable>()("Unstable", {
 }
 
 export const invalid = (reason: string) => Result.fail(new Unstable({ code: "InvalidInput", reason }))
-
-// A consistent free-variable order also makes solutions without stays
-// independent of the order in which coefficient keys were inserted.
-export function own(c: Rule): Rule {
-  const keys = Object.keys(c.coefficients).sort().reverse()
-  return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
-}

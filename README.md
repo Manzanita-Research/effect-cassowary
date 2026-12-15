@@ -113,7 +113,33 @@ if (Result.isSuccess(drag)) console.log(drag.success.values) // { width: 16, gap
 
 Both operations return `Result<EditSession, Unstable>`. Duplicate registrations, updates to unregistered names and invalid numbers fail with `InvalidInput`. A failed batch leaves every target unchanged, including on numerical errors or pivot exhaustion. Retry from the last successful session.
 
-Call `session.endEdit()` to return to the source system with its named rules and pins intact. Keep `session.values` if you need the final coordinates. Use `system.release(name)` to remove a hard pin separately.
+Call `session.endEdit()` to release the edit variables and fixed preferences. The returned system keeps the named rules and pins. Use `system.release(name)` to remove a hard pin separately.
+
+### Fixed preferences and stays that follow a drag
+
+Use `stays` for a fixed preference such as a column's preferred width. Use `trackingStays` to keep a point where the last successful edit left it. Both take the same `Preference` entries. Seed each tracking stay with its current position. After the initial fit and every successful update, its target becomes the solved position, even when a bound clips the pointer movement.
+
+Suppose two points start at 10 and 30 and must stay at least 10 units apart. Dragging the left point to 50 pushes the right point to 60. When you drag back to 15, a fixed preference for 30 pulls the right point back to 30. A tracking stay keeps it at 60.
+
+```ts
+const positions = Result.gen(function* () {
+  const points = yield* C.compile([
+    { label: "minimum gap", coefficients: { right: 1, left: -1 }, relation: ">=", rhs: 10 },
+  ])
+  const current = { left: 10, right: 30 }
+  const pointer = { variable: "left", target: current.left, strength: "strong", weight: 1 } as const
+  const start = yield* points.beginEdit({
+    variables: [pointer],
+    trackingStays: Object.entries(current).map(([variable, target]) => ({ variable, target, weight: 1 })),
+  })
+  const pushed = yield* start.suggestValues({ left: 50 })
+  const back = yield* pushed.suggestValues({ left: 15 })
+  const next = yield* back.endEdit().beginEdit({ variables: [{ ...pointer, target: 5 }] })
+  return [back.values, next.values] // [{ left: 15, right: 60 }, { left: 5, right: 60 }]
+})
+```
+
+Keep the system returned by `endEdit()` to inherit tracking stays on the next drag. Pass `trackingStays: []` to clear them or supply a new list to replace them. Earlier snapshots keep their own positions. One-shot `suggest` and `tryEdit` still use only the preferences you pass in.
 
 ## Compose hard constraints
 

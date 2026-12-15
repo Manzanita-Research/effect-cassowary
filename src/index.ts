@@ -1,10 +1,9 @@
 import { Data, Effect, Function, Option, Pipeable, Result, Schema } from "effect"
-import { createSession, type EditOptions, type EditSession } from "./edit.js"
+import { createSession, type EditOptions, type EditSession, type Snapshot } from "./edit.js"
 import {
   Conflict,
   Constraint,
   invalid,
-  own,
   pivotLimit,
   type Preference,
   Problem,
@@ -60,10 +59,19 @@ const validPenalty = (rule: Rule) => (isSoft(rule) || "strength" in rule) ? vali
 const validRule = (rule: Rule) => validRequired(rule) && validPenalty(rule)
 const validStays = Schema.is(Problem.fields.stays)
 
-function snapshot(state: State, rules: readonly Rule[]): System {
+// A consistent free-variable order also makes solutions without stays
+// independent of the order in which coefficient keys were inserted.
+function own(c: Rule): Rule {
+  const keys = Object.keys(c.coefficients).sort().reverse()
+  return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
+}
+
+function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly Preference[] = []): Snapshot {
   const lookup = (id: string) => typeof id === "string" ? rules.findIndex((c) => c.id === id) : -1
   const soft = orderedSoft(rules)
-  function revise(id: string, input?: Rule): Change {
+  const revise: Snapshot["revise"] = (id, ...change) => {
+    const [input] = change
+    if (change.length && !validRule(change[0])) return invalid("Invalid constraint")
     const index = lookup(id)
     if (index < 0) return invalid("Unknown constraint ID " + id)
     const old = rules[index]
@@ -71,13 +79,14 @@ function snapshot(state: State, rules: readonly Rule[]): System {
     const updated = replacement ? rules.with(index, replacement) : rules.toSpliced(index, 1)
     // Soft rules enter the objective on suggest. A soft-only revision
     // leaves the entire required basis available to both snapshots.
-    if (isSoft(old) && (!replacement || isSoft(replacement))) return Result.succeed(snapshot(state, updated))
+    if (isSoft(old) && (!replacement || isSoft(replacement)))
+      return Result.succeed({ source: snapshot(state, updated, trackingStays), replacement })
     return Result.gen(function* () {
       const next = copy(state)
       if (!isSoft(old)) yield* unconstrain(next, old)
       if (replacement && !isSoft(replacement) && !(yield* constrain(next, replacement)))
         return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
-      return snapshot(next, updated)
+      return { source: snapshot(next, updated, trackingStays), replacement }
     })
   }
   const system: System = {
@@ -88,19 +97,18 @@ function snapshot(state: State, rules: readonly Rule[]): System {
       const c = own(input)
       return Result.gen(function* () {
         const updated = [...rules, c]
-        if (isSoft(c)) return snapshot(state, updated)
+        if (isSoft(c)) return snapshot(state, updated, trackingStays).system
         const next = copy(state)
         if (!(yield* constrain(next, c)))
           return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
-        return snapshot(next, updated)
+        return snapshot(next, updated, trackingStays).system
       })
     },
     remove(id) {
-      return revise(id)
+      return Result.map(revise(id), ({ source }) => source.system)
     },
     replace(id, input) {
-      if (!validRule(input)) return invalid("Invalid constraint")
-      return revise(id, input)
+      return Result.map(revise(id, input), ({ source }) => source.system)
     },
     pin(variable, value) {
       return system.add({
@@ -115,7 +123,7 @@ function snapshot(state: State, rules: readonly Rule[]): System {
       return system.remove("pin:" + variable)
     },
     beginEdit(options) {
-      return createSession(system, state, rules, options)
+      return createSession(state, rules, options, trackingStays, source)
     },
     suggest(stays) {
       if (!validStays(stays)) return invalid("Invalid preferences")
@@ -125,7 +133,11 @@ function snapshot(state: State, rules: readonly Rule[]): System {
       })
     },
   }
-  return system
+  const source: Snapshot = {
+    system, revise,
+    release: (next) => next.length || trackingStays.length ? snapshot(state, rules, next).system : system,
+  }
+  return source
 }
 
 function compileAtBudget(rules: readonly Rule[], maxPivots: number): Change {
@@ -133,7 +145,7 @@ function compileAtBudget(rules: readonly Rule[], maxPivots: number): Change {
     const required = rules.filter((r) => !isSoft(r))
     const state = yield* build(required, maxPivots)
     if (Option.isNone(state)) return yield* conflict(required, maxPivots)
-    return snapshot(state.value, rules)
+    return snapshot(state.value, rules).system
   })
 }
 
