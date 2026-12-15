@@ -33,11 +33,23 @@ export const examples = {
   },
 } as const
 
+// Keep the reusable rules separate from the one-off equality in a numeric replay.
+export class Layout {
+  readonly required: readonly C.Constraint[]
+  readonly system: C.System
+
+  constructor(required: readonly C.Constraint[], system: C.System) {
+    this.required = required
+    this.system = system
+  }
+}
+
 export const Frame = S.Struct({
   example: Example,
   rules: S.Array(S.String),
   locks: S.Array(S.String),
   values: C.Solution,
+  layout: S.instanceOf(Layout),
   problem: C.Problem,
 })
 export type Frame = typeof Frame.Type
@@ -103,40 +115,81 @@ function constraints({ example, rules, locks, values }: Settings) {
   return required
 }
 
-// Pointer targets are preferences. Numeric entries must be exact, so a rejected
-// entry can explain the conflict without replacing the last feasible drawing.
-export function fit(model: Settings, targets: C.Solution = {}, exact?: C.Constraint) {
-  const { rows, fields } = examples[model.example]
-  const stays = rows.flatMap((row) =>
-    fields.map((field) => {
+export function refresh(settings: Settings) {
+  const required = constraints(settings)
+  return Result.flatMap(C.compile(required), (system) =>
+    fit({ ...settings, layout: new Layout(required, system) }),
+  )
+}
+
+function preferences(example: Example, values: C.Solution, targets: C.Solution) {
+  const { rows, fields } = examples[example]
+  const variables: C.Preference[] = []
+  const trackingStays: C.Preference[] = []
+  for (const row of rows) {
+    for (const field of fields) {
       const variable = row + field
       const target = targets[variable]
-      return {
+      if (target !== undefined) variables.push({ variable, target, strength: "strong", weight: 1 })
+      else trackingStays.push({
         variable,
-        target: target ?? model.values[variable],
-        weight: target !== undefined ? 100 : field === "width" && row !== "B" ? 2 : 1,
-      }
-    }),
-  )
-  const required = constraints(model)
+        target: values[variable],
+        strength: "weak",
+        weight: field === "width" && row !== "B" ? 2 : 1,
+      })
+    }
+  }
+  return { variables, trackingStays }
+}
+
+export function beginDrag(frame: Frame, row: string) {
+  const targets = Object.fromEntries(examples[frame.example].fields.map((field) => {
+    const variable = row + field
+    return [variable, frame.values[variable]]
+  }))
+  return frame.layout.system.beginEdit(preferences(frame.example, frame.values, targets))
+}
+
+// Replay the targets used for this solve, before tracking advances to the new values.
+export function replayStays(example: Example, previous: C.Solution, targets: C.Solution) {
+  const { variables, trackingStays } = preferences(example, previous, targets)
+  return [...variables, ...trackingStays]
+}
+
+// Keyboard and numeric edits are one-shot. A numeric equality belongs only to its replay.
+export function fit(model: Settings & { layout: Layout }, targets: C.Solution = {}, exact?: C.Constraint) {
+  const stays = replayStays(model.example, model.values, targets)
+  const { required, system } = model.layout
   return Result.gen(function* () {
-    const base = yield* C.compile(required)
     if (exact) {
-      const edit = yield* base.pipe(C.tryEdit(exact, stays))
-      if (edit._tag === "Rejected") return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts }))
+      const edit = yield* system.pipe(C.tryEdit(exact, stays))
+      if (edit._tag === "Rejected")
+        return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts, ids: edit.ids ?? edit.conflicts }))
       return { ...model, values: edit.values, problem: { required: [...required, exact], stays } }
     }
-    const values = yield* base.pipe(C.suggest(stays))
+    const values = yield* system.pipe(C.suggest(stays))
     return { ...model, values, problem: { required, stays } }
   })
 }
 
 export function initial(example: Example): Frame {
   const { start, defaults } = examples[example]
-  return Result.getOrThrow(fit({ example, locks: [], rules: defaults, values: start }))
+  return Result.getOrThrow(refresh({ example, locks: [], rules: defaults, values: start }))
 }
 
-export function source(problem: C.Problem) {
+export function replayNote(version: string) {
+  if (version === "0.2.1") return "v0.2.1 lacks strength support. Run this example from the main branch."
+}
+
+export function source(problem: C.Problem, version: string) {
+  const note = replayNote(version)
+  const instructions = note ? [
+    "// " + note,
+    "// Clone https://github.com/Manzanita-Research/effect-cassowary",
+    "// Save as replay.ts in the repository root and run with Node 24 or 26",
+    "// npm ci && npm run build && node replay.ts",
+    "",
+  ] : []
   const rows = problem.required.map(({ label, coefficients, relation, rhs }) => {
     const terms = Object.entries(coefficients)
       .map(([key, n]) => key + ": " + n)
@@ -144,10 +197,11 @@ export function source(problem: C.Problem) {
     return `    rule(${JSON.stringify(label)}, { ${terms} }, "${relation}", ${rhs}),`
   })
   const stays = problem.stays.map(
-    ({ variable, target, weight }) =>
-      `    { variable: "${variable}", target: ${target}, weight: ${weight} },`,
+    ({ variable, target, strength = "weak", weight }) =>
+      `    { variable: "${variable}", target: ${target}, strength: "${strength}", weight: ${weight} },`,
   )
   return [
+    ...instructions,
     'import { Result } from "effect"',
     'import { solveResult, type Constraint } from "@manzanita/effect-cassowary"',
     "",

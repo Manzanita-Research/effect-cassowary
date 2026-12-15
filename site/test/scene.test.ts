@@ -1,3 +1,4 @@
+import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Effect } from "effect"
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing"
@@ -10,18 +11,34 @@ const rule = (name: string) => HtmlLocator.role("switch", { name })
 const field = (name: string) => HtmlLocator.role("spinbutton", { name })
 const status = HtmlLocator.role("status")
 
-function scene(name: string, run: (s: HtmlScene.Steps<typeof Playground>) => void) {
+function scene(name: string, run: (s: HtmlScene.Steps<typeof Playground>) => void, version = "1.2.3") {
   test(name, () =>
-    HtmlScene.make(Playground, { version: "1.2.3" }).pipe(Effect.map(run), Effect.scoped, Effect.runSync),
+    HtmlScene.make(Playground, { version }).pipe(Effect.map(run), Effect.scoped, Effect.runSync),
   )
 }
 
-scene("the version links to the release the browser mounted", (s) => {
-  s.expect(HtmlLocator.role("link", { name: "v1.2.3" })).toHaveAttribute(
+scene("the release link follows the package version and newer builds omit the v0.2.1 warning", (s) => {
+  s.expect(HtmlLocator.role("link", { name: "Release v1.2.3" })).toHaveAttribute(
     "href",
     /\/releases\/tag\/v1\.2\.3$/,
   )
+  s.click(button("View code"))
+  assert.doesNotMatch(Locator.textOf(s.get(Locator.tag("code"))), /v0\.2\.1/)
+  s.expect(status).toHaveText(/reproduces the current solution/)
 })
+
+scene("v0.2.1 explains how to run strength-aware code in the repository and copies the instructions", (s) => {
+  s.click(button("View code"))
+  s.expect(status).toHaveText(/v0\.2\.1 lacks strength support.*main branch/)
+  const text = Locator.textOf(s.get(Locator.tag("code")))
+  assert.match(text, /v0\.2\.1 lacks strength support.*main branch/)
+  assert.match(text, /github\.com\/Manzanita-Research\/effect-cassowary/)
+  assert.match(text, /npm ci && npm run build && node replay\.ts/)
+  assert.match(text, /strength: "weak"/)
+  s.click(button("Copy code"))
+    .expectExact(copyCode.make({ text }))
+    .resolve(copyCode, M.Copied({ message: "Copied" }))
+}, "0.2.1")
 
 scene("locks disable movement and a conflicting rule can be retried", (s) => {
   const align = rule("Horizontal edges")

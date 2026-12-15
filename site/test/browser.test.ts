@@ -89,10 +89,40 @@ test("production host loads Basel, handles native input and fits the viewport", 
     await page.locator("pre").textContent(),
   )
   await page.getByRole("button", { name: "Close code" }).click()
+
   for (const width of [1440, 1024, 768, 600, 390, 320]) {
     await page.setViewportSize({ width, height: 844 })
     assert.ok(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth), String(width))
   }
+  await page.setViewportSize({ width: 1440, height: 1000 })
+
+  const drag = async (handle: string, dx: number, reverse?: number) => {
+    const box = await page.getByRole("button", { name: handle + " with arrow keys" }).boundingBox()
+    const drawing = await page.locator("#drawing").boundingBox()
+    assert.ok(box && drawing)
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    const move = (offset: number) => page.mouse.move(x + offset * drawing.width / 800, y, { steps: 6 })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await move(dx)
+    if (reverse !== undefined) await move(reverse)
+    await page.mouse.up()
+  }
+  await page.getByRole("button", { name: "Split layout" }).click()
+  await drag("Resize column A", 200, 30)
+  assert.equal(await page.getByLabel("C width").inputValue(), "80")
+  const width = await page.getByLabel("A width").inputValue()
+  assert.ok(Math.abs(Number(width) - 200) <= 1)
+  await drag("Resize column C", -20)
+  assert.equal(await page.getByLabel("A width").inputValue(), width)
+  assert.ok(Math.abs(Number(await page.getByLabel("C width").inputValue()) - 100) <= 1)
+
+  await page.getByRole("button", { name: "Spacing" }).click()
+  await page.getByRole("switch", { name: "Equal spacing" }).click()
+  await drag("Move point A", 500, 20)
+  assert.ok(Math.abs(Number(await page.getByLabel("A x").inputValue()) - 135) <= 1)
+  assert.equal(await page.getByLabel("D x").inputValue(), "752")
 
   const phone = await browser.newPage({
     viewport: { width: 390, height: 844 },
