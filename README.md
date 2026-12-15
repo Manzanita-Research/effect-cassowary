@@ -64,6 +64,12 @@ console.log(drag("strong")) // 100, regardless of the number of weak stays
 JS
 ```
 
+## Fixed preferences and stays that follow a drag
+
+A fixed preference keeps the same `target` across calls to `suggest`. A stay that follows a drag uses the point's position in the last successful solution as its next target. With one-shot `suggest`, the caller supplies those updated targets, as in [the playground](site/examples.ts).
+
+Suppose two points start at 10 and 30 and must stay at least 10 units apart. Dragging the left point to 50 pushes the right point to 60. When you drag back to 15, a fixed preference for 30 pulls the right point back to 30. A stay that follows the solution keeps it at 60. The [drag tests](test/stays.test.ts) show both sequences.
+
 ## Try edits without changing the original
 
 Continue with the imports and layout above. Compile trusted constraints once, then try a width of 19. That leaves only 5 units for the gap. A rejected edit gives back the same system, so the next attempt can start from it.
