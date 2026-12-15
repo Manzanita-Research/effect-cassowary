@@ -44,7 +44,7 @@ test("batch updates retain omitted targets, including targets that could not be 
   }))
   const moved = get(start.pipe(Result.flatMap(C.suggestValues({ gap: 12, width: 16 }))))
   assert.deepEqual(moved.values, { width: 12, gap: 12 })
-  // With room for 18, width should return to the requested 16, not the clipped 12.
+  // With room for 18, width should return to the requested 16.
   const next = get(C.suggestValues(moved, { gap: 6 }))
   assert.deepEqual(next.values, { width: 16, gap: 6 })
   assert.equal(next.pipe(C.endEdit), base)
@@ -88,7 +88,8 @@ test("named soft rules and repeated fixed stays survive changes to an editable t
   const edge = get(drag.suggestValues({ width: 19 }))
   assert.deepEqual(edge.values, { width: 16, gap: 8 })
   const free = get(edge.endEdit().remove("space"))
-  assert.equal(get(get(free.beginEdit(options)).suggestValues({ width: 19 })).values.width, 18)
+  const relaxed = get(free.beginEdit(options))
+  assert.equal(get(relaxed.suggestValues({ width: 19 })).values.width, 18)
   assert.equal(get(edge.suggestValues({ width: 13 })).values.width, 13)
 
   // Three equal weights select the median of the requested and two fixed widths.
@@ -128,6 +129,21 @@ test("invalid batches leave the last successful targets available for retry", ()
   failure(good.suggestValues(null), "InvalidInput")
   assert.deepEqual(get(good.suggestValues({ y: 3 })).values, { width: 15, gap: 9, y: 3 })
   assert.deepEqual(good.values, { width: 15, gap: 9, y: 2 })
+})
+
+test("a retained session can move both coordinates one pivot at a time", () => {
+  const floors = ["x", "y"].map((name) => ({
+    label: name, coefficients: { [name]: 1 }, relation: ">=" as const, rhs: 0,
+  }))
+  const base = get(C.compile(floors, { maxPivots: 1 }))
+  const x = { variable: "x", target: 1, weight: 1 }
+  const y = { variable: "y", target: 1, weight: 1 }
+  const fresh = base.suggest([x, y])
+  assert.ok(Result.isFailure(fresh) && fresh.failure.code === "PivotLimit")
+
+  const start = get(base.beginEdit({ variables: [x, { ...y, target: -1 }] }))
+  assert.deepEqual(start.values, { x: 1, y: 0 })
+  assert.deepEqual(get(start.suggestValues({ y: 1 })).values, { x: 1, y: 1 })
 })
 
 test("a failed dual pivot consumes no part of a batch", () => {

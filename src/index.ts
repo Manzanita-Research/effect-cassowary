@@ -1,5 +1,5 @@
 import { Data, Effect, Function, Option, Pipeable, Result, Schema } from "effect"
-import { startEdit, type EditOptions, type EditSession } from "./edit.js"
+import { createSession, type EditOptions, type EditSession } from "./edit.js"
 import {
   Conflict,
   Constraint,
@@ -105,7 +105,7 @@ function snapshot(state: State, rules: readonly Rule[]): System {
       return system.remove("pin:" + variable)
     },
     beginEdit(options) {
-      return startEdit(system, state, soft, options)
+      return createSession(system, state, rules, options)
     },
     suggest(stays) {
       if (!validStays(stays)) return invalid("Invalid preferences")

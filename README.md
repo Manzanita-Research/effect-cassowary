@@ -96,7 +96,20 @@ Run [the TypeScript example](examples/drag.ts) with `node examples/drag.ts` afte
 
 Start with `system.beginEdit({ variables, stays })`. Each entry in `variables` is a `Preference` with an initial target, a positive weight and an optional strength (default `"weak"`). A registration can introduce a free variable. Optional `stays` are fixed preferences and can share names with the edit variables.
 
-Read `session.values` for the fitted solution. Pass one target to `session.suggestValues({ width: 19 })` or several to `session.suggestValues({ x: 12, y: 8 })`. Each success gives you a new session. Omitted variables keep their last requested target even if a bound prevented the solver from reaching it. You can branch from any earlier session.
+Read `session.values` for the fitted solution. Pass one target to `session.suggestValues({ width: 19 })` or several to `session.suggestValues({ x: 12, y: 8 })`. Omitted variables keep their last requested target even if a bound prevented the solver from reaching it.
+
+Each update reuses the optimized tableau and returns a new session on success. Keep that session for the next pointer event or branch from any earlier one. With the layout above, the width stops at 18 and follows the pointer back to 16.
+
+```ts
+const drag = C.compile(layout.required).pipe(
+  Result.flatMap(C.beginEdit({
+    variables: [{ variable: "width", target: 14, strength: "strong", weight: 1 }],
+  })),
+  Result.flatMap(C.suggestValues({ width: 19 })),
+  Result.flatMap(C.suggestValues({ width: 16 })),
+)
+if (Result.isSuccess(drag)) console.log(drag.success.values) // { width: 16, gap: 8 }
+```
 
 Both operations return `Result<EditSession, Unstable>`. Duplicate registrations, updates to unregistered names and invalid numbers fail with `InvalidInput`. A failed batch leaves every target unchanged, including on numerical errors or pivot exhaustion. Retry from the last successful session.
 

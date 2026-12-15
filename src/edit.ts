@@ -1,7 +1,7 @@
 import { Function, Pipeable, Result, Schema } from "effect"
 import type { System } from "./index.js"
-import { invalid, Preference, Solution, type SoftConstraint, type Unstable } from "./model.js"
-import { retain, type Retained, type State } from "./tableau.js"
+import { invalid, Preference, Solution, type Rule, type Unstable } from "./model.js"
+import { startEdit, type EditHandle, type State } from "./tableau.js"
 
 export const EditOptions = Schema.Struct({
   /** Initial targets. Each variable can be registered once per session. */
@@ -32,10 +32,10 @@ export interface EditSession extends Pipeable.Pipeable {
 const validOptions = Schema.is(EditOptions)
 const validTargets = Schema.is(Solution)
 
-export function startEdit(
+export function createSession(
   system: System,
   state: State,
-  soft: readonly SoftConstraint[],
+  rules: readonly Rule[],
   options: EditOptions,
 ): Update {
   if (!validOptions(options)) return invalid("Invalid edit preferences or duplicate edit variable")
@@ -43,14 +43,14 @@ export function startEdit(
   // Only the first group is addressable by name. A fixed stay may refer
   // to the same variable, and the optimizer may reorder its rows.
   const indices = new Map(variables.map(({ variable }, i) => [variable, i]))
-  return Result.map(retain(state, [...variables, ...stays], soft), (handle) =>
+  return Result.map(startEdit(state, [...variables, ...stays], rules), (handle) =>
     session(system, indices, handle))
 }
 
-function session(system: System, indices: ReadonlyMap<string, number>, handle: Retained): EditSession {
-  return {
+function session(system: System, indices: ReadonlyMap<string, number>, handle: EditHandle): EditSession {
+  return Object.freeze<EditSession>({
     pipe: Pipeable.Prototype.pipe,
-    values: Object.freeze(handle.values),
+    values: handle.values,
     suggestValues(targets) {
       if (!validTargets(targets)) return invalid("Invalid edit targets")
       const changes = new Map<number, number>()
@@ -62,7 +62,7 @@ function session(system: System, indices: ReadonlyMap<string, number>, handle: R
       return Result.map(handle.update(changes), (next) => session(system, indices, next))
     },
     endEdit: () => system,
-  }
+  })
 }
 
 /** Register a set of editable targets and solve their initial positions. */
