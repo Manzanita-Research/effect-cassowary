@@ -256,7 +256,8 @@ function price(state: State, cost: Row, marker: Marker, scale: number) {
 }
 
 function penalize(
-  state: State, row: Row, p: Preference | SoftConstraint, costs: readonly Row[] = [],
+  state: State, row: Row, p: Preference | SoftConstraint,
+  relation: Constraint["relation"], costs: readonly Row[] = [],
 ): Marker {
   const above = --state.last, below = --state.last
   term(row, above, -1)
@@ -264,7 +265,7 @@ function penalize(
   // Use a free variable before introducing a nonzero error into the basis.
   const free = Array.from(row.terms.keys()).find((key) => key >= 0)
   insert(state, row, free ?? (row.value < 0 ? below : above), costs)
-  return { above, below, level: level(p), weight: p.weight, relation: "relation" in p ? p.relation : "=" }
+  return { above, below, level: level(p), weight: p.weight, relation }
 }
 
 export function optimize(state: State, stays: readonly Preference[], soft: readonly SoftConstraint[] = []) {
@@ -287,13 +288,13 @@ function fit(state: State, stays: readonly Preference[], soft: readonly SoftCons
     const row: Row = { value: -p.target, terms: new Map([[id, 1]]) }
     const basic = state.basis.get(id)
     if (basic) substitute(row, id, basic)
-    markers[index] = penalize(state, row, p)
+    markers[index] = penalize(state, row, p, "=")
   }
   const penalties: Penalty[] = []
   for (const c of soft) {
     const row = expression(state, c)
     if (!Number.isFinite(row.value)) return nonFinite("Non-finite soft constraint")
-    penalties.push({ rule: c, marker: penalize(state, row, c) })
+    penalties.push({ rule: c, marker: penalize(state, row, c, c.relation) })
   }
   const variables = stays.map((p) => p.variable)
   const secondary = secondaryOrder(state, variables, penalties)
@@ -550,7 +551,7 @@ function retain(
         if ("weight" in replacement) {
           const row = expression(next, replacement)
           if (!Number.isFinite(row.value)) return yield* nonFinite("Non-finite soft constraint")
-          penalties.push({ rule: replacement, marker: penalize(next, row, replacement, costs) })
+          penalties.push({ rule: replacement, marker: penalize(next, row, replacement, replacement.relation, costs) })
         } else if (!(yield* constrain(next, replacement, costs))) {
           // The required snapshot has already established feasibility.
           return yield* Result.fail(new Unstable({ code: "PrecisionLoss", reason: "Inconsistent edit basis" }))

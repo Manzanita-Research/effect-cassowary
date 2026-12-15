@@ -82,3 +82,42 @@ test("a soft marker pivot respects a zero budget and leaves the old target usabl
   assert.equal(failure.failure.code, "PivotLimit")
   assert.deepEqual(get(edit.suggestValues({ y: 4 })).values, { x: 3, y: 4 })
 })
+
+test("rule changes capture the last successful tracking position and carry it through release", () => {
+  const gap = { ...rule("gap", ">=", 10), coefficients: { y: 1, x: -1 } }
+  const edge = { ...rule("edge", "<=", 60), coefficients: { y: 1 } }
+  const base = get(C.compile([gap, edge]))
+  const start = get(base.beginEdit({
+    variables: [{ ...target("x", 10), strength: "strong" }],
+    trackingStays: [target("y", 30)],
+  }))
+  const pushed = get(start.suggestValues({ x: 80 }))
+  assert.deepEqual(pushed.values, { x: 50, y: 60 })
+  const relaxed = get(pushed.remove("gap"))
+  assert.deepEqual(relaxed.values, { x: 80, y: 60 })
+  const moved = get(pushed.replace("edge", { ...edge, rhs: 100 }))
+  assert.deepEqual(moved.values, { x: 80, y: 90 })
+  const failed = moved.replace("edge", { ...edge, rhs: Infinity })
+  assert.ok(Result.isFailure(failed) && failed.failure instanceof C.Unstable)
+  assert.equal(failed.failure.code, "InvalidInput")
+  const reversed = get(moved.suggestValues({ x: 15 }))
+  assert.deepEqual(reversed.values, { x: 15, y: 90 })
+  const next = { variables: [target("x", 5)] }
+  assert.deepEqual(get(reversed.endEdit().beginEdit(next)).values, { x: 5, y: 90 })
+  assert.deepEqual(get(relaxed.endEdit().beginEdit(next)).values, { x: 5, y: 60 })
+  assert.deepEqual(get(start.suggestValues({ x: 15 })).values, { x: 15, y: 30 })
+})
+
+test("removing a soft duplicate changes the optimum without losing a tiny surviving weight", () => {
+  const soft = { ...rule("a", "=", 2), weight: 2e-12 }
+  const base = get(C.compile([soft, { ...soft, id: "b" }]))
+  const edit = get(base.beginEdit({ variables: [{ ...target("x", 7), weight: 3e-12 }] }))
+  const one = get(edit.remove("a"))
+  assert.equal(edit.values.x, 2)
+  assert.equal(one.values.x, 7)
+  const dominant = get(one.replace("b", { ...soft, weight: 1e12 }))
+  assert.equal(dominant.values.x, 2)
+  const free = get(dominant.remove("b"))
+  assert.equal(free.values.x, 7)
+  assert.equal(get(free.suggestValues({ x: -4 })).values.x, -4)
+})

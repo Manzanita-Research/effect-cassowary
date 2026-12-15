@@ -184,6 +184,21 @@ const revisions = Result.gen(function* () {
 
 Removal reuses the existing basis. A required rule needs at most one pivot to isolate its row. With `maxPivots: 0`, that pivot fails with `PivotLimit`. A replacement then inserts only the new rule. The next `suggest` optimizes the remaining soft rules and your preferences. Earlier snapshots keep their original rules and pivot budget.
 
+During a drag, call `session.remove(id)` or `session.replace(id, rule)`. Both return `Result<EditSession, Conflict | Unstable>`. The new session reoptimizes immediately using the retained tableau, including targets the old rules prevented it from reaching. Removing a soft rule drops its penalty. Tracking stays use the last successful position. Call `endEdit()` on the new session to keep its rule changes.
+
+```ts
+const dragGap = Result.gen(function* () {
+  const [span, minimum] = layout.required
+  const base = yield* C.compile([span, { ...minimum, id: "gap", weight: 2 }])
+  const held = yield* base.beginEdit({
+    variables: [{ variable: "width", target: 21, weight: 1 }],
+  })
+  const wider = yield* held.replace("gap", { ...minimum, rhs: 8 })
+  const free = yield* wider.remove("gap")
+  return [held.values.width, wider.values.width, free.values.width] // [18, 16, 21]
+})
+```
+
 Reserve IDs starting with `pin:` for pins. A pin adds a hard equality named `pin:<variable>`. Release removes that ID.
 
 Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
