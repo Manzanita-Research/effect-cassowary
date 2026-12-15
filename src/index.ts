@@ -10,7 +10,7 @@ import {
   type Solution,
   Unstable,
 } from "./model.js"
-import { build, constrain, copy, optimize, type State } from "./tableau.js"
+import { build, checkSolution, constrain, copy, optimize, orderedSoft, type State } from "./tableau.js"
 
 export {
   Conflict, Constraint, Preference, Problem, type Rule, SoftConstraint, Solution, Strength, Unstable,
@@ -63,15 +63,7 @@ function own(c: Rule): Rule {
 
 function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly Preference[] = []): System {
   const has = (id: string) => typeof id === "string" && rules.some((c) => c.id === id)
-  // Canonical insertion order keeps a tied optimum independent of soft
-  // rule order. The copied coefficient keys are already in a stable order.
-  const soft = rules.filter(isSoft).sort((a, b) => {
-    const order = a.rhs - b.rhs || a.weight - b.weight
-    if (order) return order
-    const left = JSON.stringify([a.coefficients, a.relation, a.strength ?? "weak"])
-    const right = JSON.stringify([b.coefficients, b.relation, b.strength ?? "weak"])
-    return left < right ? -1 : left > right ? 1 : 0
-  })
+  const soft = orderedSoft(rules)
   const system: System = {
     pipe: Pipeable.Prototype.pipe,
     add(input) {
@@ -113,19 +105,7 @@ function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly 
       if (!validStays(stays)) return invalid("Invalid preferences")
       return Result.gen(function* () {
         const values = yield* optimize(copy(state), stays, soft)
-        for (const rule of rules) {
-          const { coefficients, rhs, relation } = rule
-          const lhs = Object.entries(coefficients).reduce((v, [k, n]) => v + n * values[k], 0)
-          const delta = lhs - rhs
-          if (!Number.isFinite(delta))
-            return yield* Result.fail(new Unstable({ code: "NonFinite", reason: "Non-finite residual" }))
-          if (isSoft(rule)) continue
-          if ((relation !== "<=" && delta < -1e-7) || (relation !== ">=" && delta > 1e-7))
-            return yield* Result.fail(
-              new Unstable({ code: "PrecisionLoss", reason: "Required constraint lost precision" }),
-            )
-        }
-        return values
+        return yield* checkSolution(values, rules)
       })
     },
   }
