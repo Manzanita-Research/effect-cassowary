@@ -1,5 +1,5 @@
 import { Option, Result } from "effect"
-import { type Constraint, type Preference, type Solution, Strength, Unstable } from "./model.js"
+import { type Constraint, type Preference, type SoftConstraint, type Solution, Strength, Unstable } from "./model.js"
 
 const tolerance = 1e-9
 // Only a solve owns mutable rows. Zero and positive ids denote unconstrained
@@ -45,10 +45,8 @@ function insert(state: State, row: Row, key: number, costs: readonly Row[] = [])
   for (const cost of costs) substitute(cost, key, row)
   state.basis.set(key, row)
 }
-// Only a successful false proves infeasibility. Never reduce an unstable
-// insertion to a conflict, even during the deletion pass.
-export function constrain(state: State, c: Constraint): Result.Result<boolean, Unstable> {
-  // Form 0 = lhs - rhs (+ slack for <=, - slack for >=).
+// Substitute basic variables to express lhs - rhs in the current basis.
+function expression(state: State, c: Constraint): Row {
   const row: Row = { value: -c.rhs, terms: new Map() }
   for (const [name, n] of Object.entries(c.coefficients)) {
     const id = variable(state, name),
@@ -56,6 +54,14 @@ export function constrain(state: State, c: Constraint): Result.Result<boolean, U
     if (basic) add(row, basic, n)
     else term(row, id, n)
   }
+  return row
+}
+
+// Only a successful false proves infeasibility. Never reduce an unstable
+// insertion to a conflict, even during the deletion pass.
+export function constrain(state: State, c: Constraint): Result.Result<boolean, Unstable> {
+  // Form 0 = lhs - rhs (+ slack for <=, - slack for >=).
+  const row = expression(state, c)
   if (!Number.isFinite(row.value)) return nonFinite("Non-finite constraint")
   if (c.relation !== "=") term(row, --state.last, c.relation === "<=" ? 1 : -1)
   for (const id of row.terms.keys())
@@ -100,16 +106,31 @@ export function build(cs: readonly Constraint[], maxPivots: number) {
     return Option.some(state)
   })
 }
-const level = (p: Preference) => Strength.literals.indexOf(p.strength ?? "weak")
+const level = (p: Preference | SoftConstraint) => Strength.literals.indexOf(p.strength ?? "weak")
 
-export function optimize(state: State, stays: readonly Preference[]) {
+export function optimize(state: State, stays: readonly Preference[], soft: readonly SoftConstraint[] = []) {
   const costs: Row[] = Strength.literals.map(() => ({ value: 0, terms: new Map() }))
   // Scale each level independently so tiny weights survive the zero test
   // without amplifying unrelated weights at other levels.
   const scales = costs.map(() => 1)
-  for (const p of stays) {
+  for (const p of [...stays, ...soft]) {
     const i = level(p)
     if (p.weight <= tolerance) scales[i] = Math.min(scales[i], p.weight)
+  }
+  // lhs - rhs = above - below. On the satisfied side of an inequality
+  // the corresponding variable is a free-of-charge slack.
+  function penalize(row: Row, p: Preference | SoftConstraint, relation: Constraint["relation"]) {
+    const above = --state.last,
+      below = --state.last
+    term(row, above, -1)
+    term(row, below, 1)
+    const i = level(p)
+    if (relation !== ">=") term(costs[i], above, p.weight / scales[i])
+    if (relation !== "<=") term(costs[i], below, p.weight / scales[i])
+    // Substitution can expose a different free variable. Use it to meet
+    // this target before introducing a nonzero error into the basis.
+    const free = Array.from(row.terms.keys()).find((key) => key >= 0)
+    insert(state, row, free ?? (row.value < 0 ? below : above), costs)
   }
   const ordered = stays.toSorted((a, b) => {
     if (a.variable !== b.variable) return a.variable < b.variable ? -1 : 1
@@ -120,20 +141,21 @@ export function optimize(state: State, stays: readonly Preference[]) {
     const row: Row = { value: -p.target, terms: new Map([[id, 1]]) }
     const basic = state.basis.get(id)
     if (basic) substitute(row, id, basic)
-    const above = --state.last,
-      below = --state.last
-    term(row, above, -1)
-    term(row, below, 1)
-    const i = level(p)
-    term(costs[i], above, p.weight / scales[i])
-    term(costs[i], below, p.weight / scales[i])
-    // Substitution can expose a different free variable. Use it to meet
-    // this target before introducing a nonzero error into the basis.
-    const free = Array.from(row.terms.keys()).find((key) => key >= 0)
-    insert(state, row, free ?? (row.value < 0 ? below : above), costs)
+    penalize(row, p, "=")
   }
-  const names = [...new Set(ordered.map((p) => p.variable))]
-  return minimize(state, costs, names.map((name) => variable(state, name)))
+  const names = new Set(ordered.map((p) => p.variable))
+  for (const c of soft) {
+    const row = expression(state, c)
+    if (!Number.isFinite(row.value)) return nonFinite("Non-finite soft constraint")
+    penalize(row, c, c.relation)
+    // A single-variable equation bounds its variable on the optimal face,
+    // just like a stay. General expressions and bounds can leave it unbounded.
+    if (c.relation === "=") {
+      const entries = Object.entries(c.coefficients)
+      if (entries.length === 1 && Math.abs(entries[0][1]) >= tolerance) names.add(entries[0][0])
+    }
+  }
+  return minimize(state, costs, [...names].sort().map((name) => variable(state, name)))
 }
 const nonFinite = (reason: string) => Result.fail(new Unstable({ code: "NonFinite", reason }))
 
