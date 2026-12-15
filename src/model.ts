@@ -41,6 +41,7 @@ function uniqueIds(rows: readonly Constraint[]) {
   return true
 }
 
+export const tolerance = 1e-9
 export const pivotLimit = 10_000
 export const Problem = S.Struct({
   required: S.Array(Constraint).check(S.makeFilter(uniqueIds)),
@@ -78,4 +79,5 @@ export class Unstable extends S.TaggedError<Unstable>()("Unstable", {
   }
 }
 
+export const nonFinite = (reason: string) => Result.fail(new Unstable({ code: "NonFinite", reason }))
 export const invalid = (reason: string) => Result.fail(new Unstable({ code: "InvalidInput", reason }))

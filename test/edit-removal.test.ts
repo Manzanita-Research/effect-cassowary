@@ -121,3 +121,35 @@ test("removing a soft duplicate changes the optimum without losing a tiny surviv
   assert.equal(free.values.x, 7)
   assert.equal(get(free.suggestValues({ x: -4 })).values.x, -4)
 })
+
+test("wide linked rows survive pivots, independent forks and a mid-edit revision", () => {
+  const rows: C.Constraint[] = []
+  const stays: C.Preference[] = []
+  for (let i = 0; i < 96; i++) {
+    const w = "w" + i, edge = "x" + i
+    const coefficients: Record<string, number> = { [edge]: 1, [w]: -1 }
+    if (i) coefficients["x" + (i - 1)] = -1
+    rows.push(
+      { ...rule(edge, "=", 0), coefficients },
+      { ...rule("min" + i, ">=", 0), coefficients: { [w]: 1 } },
+      { ...rule("cap" + i, "<=", 10), coefficients: { [w]: 1 } },
+    )
+    if (i) stays.push(target(w, 2))
+  }
+  const base = get(C.compile(rows))
+  const start = get(base.beginEdit({ variables: [target("w0", 5)], stays }))
+  const high = get(start.suggestValues({ w0: 17 }))
+  const low = get(high.suggestValues({ w0: -3 }))
+  const relaxed = get(high.remove("cap0"))
+  const changed = get(high.replace("cap0", { ...rows[2], rhs: 12 }))
+  const pin = get(base.pin("w0", 6))
+  assert.equal(get(pin.suggest(stays)).x95, 196)
+  assert.equal(get(get(pin.release("w0")).suggest([...stays, target("w0", 4)])).x95, 194)
+  for (const [session, width] of [[start, 5], [high, 10], [low, 0], [relaxed, 17], [changed, 12]] as const) {
+    assert.equal(session.values.w0, width)
+    assert.equal(session.values.x95, width + 190)
+    const next = get(session.suggestValues({ w0: 7 }))
+    for (let i = 0; i < 96; i++) assert.equal(next.values["x" + i], 7 + i * 2)
+    assert.equal(session.values.x95, width + 190)
+  }
+})

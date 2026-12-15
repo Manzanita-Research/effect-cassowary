@@ -249,7 +249,7 @@ Set `maxPivots` on a problem or pass `compile(required, { maxPivots: 100 })` to 
 
 This is a subset of Cassowary for continuous linear problems. It uses a sparse tableau and a Phase I objective to find a feasible basis. Each snapshot `suggest` starts from the required basis and fits a fresh objective. For repeated target changes, `beginEdit` and `suggestValues` retain the optimized basis and objective. Named removals and replacements update the tableau incrementally while preserving earlier snapshots.
 
-Explaining a conflict can cost more than detecting it. The solver tries dropping one required rule at a time and checks each subset for feasibility. The [interactive benchmark](bench/README.md) measures these costs separately alongside compilation, dragging and constraint changes.
+Explaining a conflict can cost more than detecting it. The solver tests whether a conflict survives removing a group of required rules. It narrows inconclusive checks down to individual rules. The [interactive benchmark](bench/README.md) measures these costs separately alongside compilation, dragging and constraint changes.
 
 Keep grid snapping, integer choices and nonlinear geometry in the calling application. The solver uses floating-point arithmetic. Scale your inputs to avoid very small coefficients or extreme magnitudes.
 

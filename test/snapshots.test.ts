@@ -103,3 +103,29 @@ test("named changes respect the original pivot budget", () => {
   }
   assert.equal(x(base), 0)
 })
+
+test("discarding runs of redundant rules preserves the ordered irreducible conflict", () => {
+  const padding = Array.from({ length: 75 }, (_, i) => ({
+    ...floor("padding" + i, 0), coefficients: { ["v" + i]: 1 },
+  }))
+  const result = C.compile([
+    floor("earlier", 7), ...padding.slice(0, 19), floor("later", 6), ...padding.slice(19),
+    { ...floor("cap", 5), relation: "<=" },
+  ])
+  assert.ok(Result.isFailure(result) && result.failure instanceof C.Conflict)
+  assert.deepEqual(result.failure.ids, ["later", "cap"])
+  assert.deepEqual(result.failure.conflicts, ["width", "width"])
+})
+
+test("an inconclusive block deletion falls back to individual conflict probes", () => {
+  // Removing both equalities together needs a pivot to satisfy the second
+  // floor. Removing either one separately is feasible without any pivots.
+  const result = C.compile([
+    { ...floor("padding", 0), coefficients: { y: 1 } },
+    { ...floor("first", 6), relation: "=" },
+    { ...floor("second", 7), relation: "=" },
+    floor("minimum", 0), floor("stricter", 4),
+  ], { maxPivots: 0 })
+  assert.ok(Result.isFailure(result) && result.failure instanceof C.Conflict)
+  assert.deepEqual(result.failure.ids, ["first", "second"])
+})

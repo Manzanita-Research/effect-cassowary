@@ -178,3 +178,25 @@ test("equal cost updates keep the same deterministic optimum as a fresh solve", 
   assert.deepEqual(fresh, { width: 18, gap: 6 })
   assert.deepEqual(moved.values, fresh)
 })
+
+test("solution reads preserve special property names and nonbasic zeroes", () => {
+  const base = get(C.compile([
+    { label: "link", coefficients: { ["__proto__"]: 1, z: -1 }, relation: "=", rhs: 1 },
+    { label: "free", coefficients: { a: 1, b: 1 }, relation: "=", rhs: 3 },
+  ]))
+  const variable = { variable: "__proto__", target: 5, weight: 1 }
+  const start = get(base.beginEdit({ variables: [variable] }))
+  assert.deepEqual(start.values, { ["__proto__"]: 5, z: 4, a: 0, b: 3 })
+  const next = get(start.suggestValues({ ["__proto__"]: 12 }))
+  assert.deepEqual(next.values, { ["__proto__"]: 12, z: 11, a: 0, b: 3 })
+  assert.deepEqual(next.values, get(base.suggest([{ ...variable, target: 12 }])))
+})
+
+test("retained residual checks reject finite but inaccurate solutions without committing the edit", () => {
+  const base = get(C.compile([
+    { label: "ratio", coefficients: { z: 11, x: -1 }, relation: "=", rhs: 0 },
+  ]))
+  const start = get(base.beginEdit({ variables: [{ variable: "x", target: 0, weight: 1 }] }))
+  failure(start.suggestValues({ x: 1e11 }), "PrecisionLoss")
+  assert.deepEqual(get(start.suggestValues({ x: 22 })).values, { x: 22, z: 2 })
+})

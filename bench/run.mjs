@@ -24,6 +24,10 @@ function cases(input, engine) {
   // one operation or a sequence of updates sharing a single drag session.
   const result = {
     compile: () => () => engine.compile(),
+    setup: () => {
+      const base = engine.compile()
+      return () => engine.drag(base, initial)
+    },
     add: () => {
       const base = engine.compile()
       return () => engine.add(base)
@@ -117,7 +121,7 @@ const controls = [
 for (const { size, runs } of groups) {
   const current = runs.find((run) => run["fresh-inside"])
   controls.push(`| ${size} | ${measure(current["fresh-inside"])} | ${measure(current["fresh-crossing"])} |`)
-  for (const key of ["compile", "inside", "crossing", "add", "remove", "detect", "reject", "explain"]) {
+  for (const key of ["compile", "setup", "inside", "crossing", "add", "remove", "detect", "reject", "explain"]) {
     const cells = runs.map((run) => measure(run[key]))
     if (key === "remove") {
       cells[0] += " (recompile)"
