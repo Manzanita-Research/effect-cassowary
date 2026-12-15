@@ -1,7 +1,9 @@
 import { Data, Effect, Function, Option, Pipeable, Result, Schema } from "effect"
+import { createSession, type EditOptions, type EditSession } from "./edit.js"
 import {
   Conflict,
   Constraint,
+  invalid,
   pivotLimit,
   type Preference,
   Problem,
@@ -12,6 +14,7 @@ import {
 } from "./model.js"
 import { build, checkSolution, constrain, copy, optimize, orderedSoft, type State } from "./tableau.js"
 
+export { beginEdit, EditOptions, type EditSession, endEdit, suggestValues } from "./edit.js"
 export {
   Conflict, Constraint, Preference, Problem, type Rule, SoftConstraint, Solution, Strength, Unstable,
 } from "./model.js"
@@ -24,6 +27,7 @@ export interface System extends Pipeable.Pipeable {
   readonly pin: (variable: string, value: number) => Change
   readonly release: (variable: string) => Change
   readonly suggest: (stays: readonly Preference[]) => Result.Result<Solution, Unstable>
+  readonly beginEdit: (options: EditOptions) => Result.Result<EditSession, Unstable>
 }
 
 // Delete one row at a time, even if the same object occurs more than once.
@@ -53,7 +57,6 @@ const isSoft = (rule: Rule): rule is SoftConstraint => "weight" in rule
 const validPenalty = (rule: Rule) => (isSoft(rule) || "strength" in rule) ? validSoft(rule) : true
 const validRule = (rule: Rule) => validRequired(rule) && validPenalty(rule)
 const validStays = Schema.is(Problem.fields.stays)
-const invalid = (reason: string) => Result.fail(new Unstable({ code: "InvalidInput", reason }))
 // A consistent free-variable order also makes solutions without stays
 // independent of the order in which coefficient keys were inserted.
 function own(c: Rule): Rule {
@@ -100,6 +103,9 @@ function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly 
     },
     release(variable) {
       return system.remove("pin:" + variable)
+    },
+    beginEdit(options) {
+      return createSession(system, state, rules, options)
     },
     suggest(stays) {
       if (!validStays(stays)) return invalid("Invalid preferences")

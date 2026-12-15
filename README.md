@@ -96,6 +96,31 @@ if (Result.isSuccess(preview) && preview.success._tag === "Accepted") {
 
 `tryEdit` returns a `Result<EditOutcome, Unstable>`. Match on `_tag` or use `EditOutcome.$match`. An accepted edit includes the new system and fitted values. A rejected edit includes the original system and conflict labels. Numerical failures stay in the error channel.
 
+## Drag a variable across pointer events
+
+Run [the TypeScript example](examples/drag.ts) with `node examples/drag.ts` after building the repository. The v0.2.1 archive predates this API.
+
+Start with `system.beginEdit({ variables, stays })`. Each entry in `variables` is a `Preference` with an initial target, a positive weight and an optional strength (default `"weak"`). A registration can introduce a free variable. Optional `stays` are fixed preferences and can share names with the edit variables.
+
+Read `session.values` for the fitted solution. Pass one target to `session.suggestValues({ width: 19 })` or several to `session.suggestValues({ x: 12, y: 8 })`. Omitted variables keep their last requested target even if a bound prevented the solver from reaching it.
+
+Each update reuses the optimized tableau and returns a new session on success. Keep that session for the next pointer event or branch from any earlier one. With the layout above, the width stops at 18 and follows the pointer back to 16.
+
+```ts
+const drag = C.compile(layout.required).pipe(
+  Result.flatMap(C.beginEdit({
+    variables: [{ variable: "width", target: 14, strength: "strong", weight: 1 }],
+  })),
+  Result.flatMap(C.suggestValues({ width: 19 })),
+  Result.flatMap(C.suggestValues({ width: 16 })),
+)
+if (Result.isSuccess(drag)) console.log(drag.success.values) // { width: 16, gap: 8 }
+```
+
+Both operations return `Result<EditSession, Unstable>`. Duplicate registrations, updates to unregistered names and invalid numbers fail with `InvalidInput`. A failed batch leaves every target unchanged, including on numerical errors or pivot exhaustion. Retry from the last successful session.
+
+Call `session.endEdit()` to return to the source system with its named rules and pins intact. Keep `session.values` if you need the final coordinates. Use `system.release(name)` to remove a hard pin separately.
+
 ## Compose hard constraints
 
 Use `add` when an infeasible rule should fail the computation. Each successful addition creates a new snapshot. Each `suggest` explores fresh preferences from that snapshot.
