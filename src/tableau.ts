@@ -5,7 +5,8 @@ import {
 
 const tolerance = 1e-9
 // Only a solve owns mutable rows. Zero and positive ids denote unconstrained
-// external variables. Negative ids denote non-negative slacks or errors.
+// external variables. Negative ids denote restricted variables, including
+// dummy markers fixed at zero for required equations.
 type Row = { value: number; terms: Map<number, number> }
 function term(row: Row, id: number, coefficient: number) {
   const value = (row.terms.get(id) ?? 0) + coefficient
@@ -30,12 +31,16 @@ function isolate(row: Row, key: number) {
 }
 export type State = {
   ids: Map<string, number>
+  next: number
+  references: Map<string, number>
+  markers: Map<string, number>
+  dummies: Set<number>
   basis: Map<number, Row>
   last: number
   readonly maxPivots: number
 }
 function variable(state: State, name: string) {
-  const id = state.ids.get(name) ?? state.ids.size
+  const id = state.ids.get(name) ?? state.next++
   state.ids.set(name, id)
   return id
 }
@@ -51,6 +56,7 @@ function insert(state: State, row: Row, key: number, costs: readonly Row[] = [])
 function expression(state: State, c: Constraint): Row {
   const row: Row = { value: -c.rhs, terms: new Map() }
   for (const [name, n] of Object.entries(c.coefficients)) {
+    state.references.set(name, (state.references.get(name) ?? 0) + 1)
     const id = variable(state, name),
       basic = state.basis.get(id)
     if (basic) add(row, basic, n)
@@ -61,47 +67,122 @@ function expression(state: State, c: Constraint): Row {
 
 // Only a successful false proves infeasibility. Never reduce an unstable
 // insertion to a conflict, even during the deletion pass.
-export function constrain(state: State, c: Constraint): Result.Result<boolean, Unstable> {
+export function constrain(state: State, c: Constraint, costs: readonly Row[] = []): Result.Result<boolean, Unstable> {
   // Form 0 = lhs - rhs (+ slack for <=, - slack for >=).
   const row = expression(state, c)
   if (!Number.isFinite(row.value)) return nonFinite("Non-finite constraint")
-  if (c.relation !== "=") term(row, --state.last, c.relation === "<=" ? 1 : -1)
+  const marker = --state.last
+  if (c.id !== undefined) state.markers.set(c.id, marker)
+  if (c.relation === "=") state.dummies.add(marker)
+  term(row, marker, c.relation === ">=" ? -1 : 1)
   for (const id of row.terms.keys())
     if (id >= 0) {
-      insert(state, row, id)
+      insert(state, row, id, costs)
       return Number.isFinite(row.value) ? Result.succeed(true) : nonFinite("Non-finite solution")
     }
   if (Math.abs(row.value) < tolerance) row.value = 0
-  const slack = row.terms.get(state.last)
-  if (c.relation !== "=" && slack !== undefined && slack * row.value <= 0) {
-    insert(state, row, state.last)
+  // Keep even a dependent equation. If an earlier equation is removed,
+  // its marker can pivot through this zero-valued dummy row.
+  if (c.relation === "=" && [...row.terms.keys()].every((id) => state.dummies.has(id))) {
+    if (row.value !== 0) return Result.succeed(false)
+    insert(state, row, marker, costs)
     return Result.succeed(true)
   }
-  if (!row.terms.size) return Result.succeed(row.value === 0)
+  if (c.relation !== "=" && (c.relation === "<=" ? row.value <= 0 : row.value >= 0)) {
+    insert(state, row, marker, costs)
+    return Result.succeed(true)
+  }
   // Phase I. A restricted pivot can drive *other* slacks below zero.
   // Introduce a temporary basic and minimize it with the usual ratio test.
   const artificial = --state.last
   term(row, artificial, row.value >= 0 ? -1 : 1)
-  insert(state, row, artificial)
+  insert(state, row, artificial, costs)
   const objective = { value: row.value, terms: new Map(row.terms) }
-  return Result.map(minimize(state, [objective]), () => {
+  return Result.map(minimize(state, [objective], [], costs), () => {
     if (Math.abs(objective.value) > tolerance) return false
     const redundant = state.basis.get(artificial)
     state.basis.delete(artificial)
     if (redundant) {
-      const next = redundant.terms.keys().next()
-      if (!next.done) {
+      const next = [...redundant.terms.keys()].find((id) => !state.dummies.has(id))
+      if (next !== undefined) {
         redundant.value = 0
-        insert(state, redundant, next.value)
+        insert(state, redundant, next, costs)
       }
     }
     for (const basic of state.basis.values()) basic.terms.delete(artificial)
+    for (const cost of costs) cost.terms.delete(artificial)
     return true
   })
 }
+// Cassowary §2.6. A dependent equation fixes the marker at zero. Otherwise
+// increase the marker to the nearest bound, or decrease it if all rates
+// are positive. Only fall back to an external row for an unbounded column.
+function markerExit(state: State, marker: number) {
+  let best: { id: number; row: Row; rank: number; distance: number } | undefined
+  for (const [id, row] of state.basis) {
+    const rate = row.terms.get(marker)
+    if (rate === undefined) continue
+    if (!Number.isFinite(rate)) return nonFinite("Non-finite marker coefficient")
+    const rank = state.dummies.has(id) ? 0 : id >= 0 ? 3 : rate < 0 ? 1 : 2
+    const distance = id >= 0 ? 0 : Math.max(0, row.value) / Math.abs(rate)
+    if (!Number.isFinite(distance)) return nonFinite("Non-finite marker distance")
+    if (
+      !best ||
+      rank < best.rank ||
+      (rank === best.rank && distance < best.distance) ||
+      (rank === best.rank && distance === best.distance && id < best.id)
+    ) {
+      best = { id, row, rank, distance }
+    }
+  }
+  return best ? Result.succeed(best) : lostMarker()
+}
+
+const lostMarker = () => Result.fail(new Unstable({ code: "PrecisionLoss", reason: "Lost constraint marker" }))
+
+export function unconstrain(state: State, c: Constraint, costs: readonly Row[] = [], pair?: Marker) {
+  return Result.gen(function* () {
+    if (c.id === undefined) return yield* lostMarker()
+    // Either side of a soft rule identifies its row. Prefer a basic side
+    // to avoid a pivot. The two columns are opposites until one is basic.
+    const marker = pair
+      ? state.basis.has(pair.below) ? pair.below : pair.above
+      : state.markers.get(c.id)
+    if (marker === undefined) return yield* lostMarker()
+    if (!state.basis.has(marker)) {
+      const { id, row } = yield* markerExit(state, marker)
+      if (state.maxPivots === 0) return yield* limit()
+      pivot(state, costs, row, id, marker)
+      for (const basic of state.basis.values()) {
+        if (!Number.isFinite(basic.value)) return yield* nonFinite("Non-finite deletion")
+      }
+    }
+    state.basis.delete(marker)
+    if (pair) {
+      const other = marker === pair.above ? pair.below : pair.above
+      for (const row of state.basis.values()) row.terms.delete(other)
+      for (const cost of costs) cost.terms.delete(other)
+    }
+    state.dummies.delete(marker)
+    state.markers.delete(c.id)
+    for (const name of Object.keys(c.coefficients)) {
+      const remaining = (state.references.get(name) ?? 0) - 1
+      if (remaining > 0) state.references.set(name, remaining)
+      else {
+        state.references.delete(name)
+        state.ids.delete(name)
+      }
+    }
+  })
+}
+
 export function build(cs: readonly Constraint[], maxPivots: number) {
   return Result.gen(function* () {
-    const state: State = { ids: new Map(), basis: new Map(), last: 0, maxPivots }
+    const state: State = {
+      ids: new Map(), next: 0, references: new Map(),
+      markers: new Map(), dummies: new Set(),
+      basis: new Map(), last: 0, maxPivots,
+    }
     for (const c of cs) {
       if (!(yield* constrain(state, c))) return Option.none<State>()
     }
@@ -135,7 +216,57 @@ export function checkSolution(values: Solution, rules: readonly Rule[]): Result.
   return Result.succeed(values)
 }
 
-type Marker = { above: number; level: number; weight: number }
+type Marker = {
+  above: number
+  below: number
+  level: number
+  weight: number
+  relation: Constraint["relation"]
+}
+type Penalty = { rule: SoftConstraint; marker: Marker }
+
+function secondaryOrder(state: State, variables: readonly string[], soft: readonly Penalty[]) {
+  const names = new Set(variables)
+  for (const { rule } of soft) {
+    // A single-variable equation bounds its variable on the optimal face.
+    if (rule.relation !== "=") continue
+    const entries = Object.entries(rule.coefficients)
+    if (entries.length === 1 && Math.abs(entries[0][1]) >= tolerance) names.add(entries[0][0])
+  }
+  return [...names].sort().map((name) => variable(state, name))
+}
+
+function scalesFor(markers: readonly Marker[]) {
+  const scales = Strength.literals.map(() => 1)
+  for (const { level, weight } of markers)
+    if (weight <= tolerance) scales[level] = Math.min(scales[level], weight)
+  return scales
+}
+
+// Express the penalty in the current basis. A basic error contributes
+// its entire solved row, a nonbasic error just its column.
+function price(state: State, cost: Row, marker: Marker, scale: number) {
+  function charge(key: number) {
+    const row = state.basis.get(key)
+    if (row) add(cost, row, marker.weight / scale)
+    else term(cost, key, marker.weight / scale)
+  }
+  if (marker.relation !== ">=") charge(marker.above)
+  if (marker.relation !== "<=") charge(marker.below)
+}
+
+function penalize(
+  state: State, row: Row, p: Preference | SoftConstraint,
+  relation: Constraint["relation"], costs: readonly Row[] = [],
+): Marker {
+  const above = --state.last, below = --state.last
+  term(row, above, -1)
+  term(row, below, 1)
+  // Use a free variable before introducing a nonzero error into the basis.
+  const free = Array.from(row.terms.keys()).find((key) => key >= 0)
+  insert(state, row, free ?? (row.value < 0 ? below : above), costs)
+  return { above, below, level: level(p), weight: p.weight, relation }
+}
 
 export function optimize(state: State, stays: readonly Preference[], soft: readonly SoftConstraint[] = []) {
   return Result.map(fit(state, stays, soft), (result) => result.values)
@@ -143,29 +274,6 @@ export function optimize(state: State, stays: readonly Preference[], soft: reado
 
 function fit(state: State, stays: readonly Preference[], soft: readonly SoftConstraint[]) {
   const costs: Row[] = Strength.literals.map(() => ({ value: 0, terms: new Map() }))
-  // Scale each level independently so tiny weights survive the zero test
-  // without amplifying unrelated weights at other levels.
-  const scales = costs.map(() => 1)
-  for (const p of [...stays, ...soft]) {
-    const i = level(p)
-    if (p.weight <= tolerance) scales[i] = Math.min(scales[i], p.weight)
-  }
-  // lhs - rhs = above - below. On the satisfied side of an inequality
-  // the corresponding variable is a free-of-charge slack.
-  function penalize(row: Row, p: Preference | SoftConstraint, relation: Constraint["relation"]) {
-    const above = --state.last,
-      below = --state.last
-    term(row, above, -1)
-    term(row, below, 1)
-    const i = level(p)
-    if (relation !== ">=") term(costs[i], above, p.weight / scales[i])
-    if (relation !== "<=") term(costs[i], below, p.weight / scales[i])
-    // Substitution can expose a different free variable. Use it to meet
-    // this target before introducing a nonzero error into the basis.
-    const free = Array.from(row.terms.keys()).find((key) => key >= 0)
-    insert(state, row, free ?? (row.value < 0 ? below : above), costs)
-    return { above, level: i, weight: p.weight / scales[i] }
-  }
   // Preserve input positions even when the same preference occurs twice.
   const markers: Marker[] = []
   const ordered = Array.from(stays.keys()).sort((left, right) => {
@@ -175,26 +283,27 @@ function fit(state: State, stays: readonly Preference[], soft: readonly SoftCons
   })
   for (const index of ordered) {
     const p = stays[index]
+    state.references.set(p.variable, (state.references.get(p.variable) ?? 0) + 1)
     const id = variable(state, p.variable)
     const row: Row = { value: -p.target, terms: new Map([[id, 1]]) }
     const basic = state.basis.get(id)
     if (basic) substitute(row, id, basic)
-    markers[index] = penalize(row, p, "=")
+    markers[index] = penalize(state, row, p, "=")
   }
-  const names = new Set(stays.map((p) => p.variable))
+  const penalties: Penalty[] = []
   for (const c of soft) {
     const row = expression(state, c)
     if (!Number.isFinite(row.value)) return nonFinite("Non-finite soft constraint")
-    penalize(row, c, c.relation)
-    // A single-variable equation bounds its variable on the optimal face,
-    // just like a stay. General expressions and bounds can leave it unbounded.
-    if (c.relation === "=") {
-      const entries = Object.entries(c.coefficients)
-      if (entries.length === 1 && Math.abs(entries[0][1]) >= tolerance) names.add(entries[0][0])
-    }
+    penalties.push({ rule: c, marker: penalize(state, row, c, c.relation) })
   }
-  const secondary = [...names].sort().map((name) => variable(state, name))
-  return Result.map(minimize(state, costs, secondary), (fit) => ({ ...fit, costs, secondary, markers }))
+  const variables = stays.map((p) => p.variable)
+  const secondary = secondaryOrder(state, variables, penalties)
+  const all = [...ordered.map((i) => markers[i]), ...penalties.map((p) => p.marker)]
+  const scales = scalesFor(all)
+  for (const m of all) price(state, costs[m.level], m, scales[m.level])
+  return Result.map(minimize(state, costs, secondary), (fit) => ({
+    ...fit, costs, secondary, markers, scales, variables, penalties,
+  }))
 }
 const nonFinite = (reason: string) => Result.fail(new Unstable({ code: "NonFinite", reason }))
 
@@ -235,12 +344,15 @@ function minimize(
   state: State,
   costs: readonly Row[],
   secondary: readonly number[] = [],
+  retained: readonly Row[] = [],
 ): Result.Result<{ values: Solution; pivots: number }, Unstable> {
+  // Phase I pivots also substitute through any retained objective.
+  const affected = retained.length ? [...costs, ...retained] : costs
   // Bland's ordering on restricted ids prevents zero-step pivot cycles.
   for (let pivots = 0; ; pivots++) {
     // Each column is a lexicographic reduced cost. Only its first nonzero
     // entry can decide whether the direction improves the objective.
-    const fixed = new Set<number>()
+    const fixed = new Set(state.dummies)
     let entering = 0
     for (const cost of costs) {
       if (!Number.isFinite(cost.value)) return nonFinite("Non-finite objective")
@@ -271,7 +383,7 @@ function minimize(
     const row = state.basis.get(leaving)
     if (!leaving || !row)
       return Result.fail(new Unstable({ code: "Unbounded", reason: "Unbounded objective" }))
-    pivot(state, costs, row, leaving, entering)
+    pivot(state, affected, row, leaving, entering)
   }
 }
 
@@ -282,6 +394,10 @@ function copyRow(row: Row): Row {
 export function copy(state: State): State {
   return {
     ids: new Map(state.ids),
+    next: state.next,
+    references: new Map(state.references),
+    markers: new Map(state.markers),
+    dummies: new Set(state.dummies),
     last: state.last,
     maxPivots: state.maxPivots,
     basis: new Map(Array.from(state.basis, ([id, row]) => [id, copyRow(row)])),
@@ -292,12 +408,16 @@ export interface EditHandle {
   readonly values: Solution
   /** Pivots in just this optimization pass. */
   readonly pivots: number
+  /** Apply a validated change from the corresponding required snapshot. */
+  readonly revise: (id: string, replacement?: Rule) => Result.Result<EditHandle, Unstable>
   /** Absolute targets keyed by original preference index. All changes share one budget. */
   readonly update: (targets: ReadonlyMap<number, number>) => Result.Result<EditHandle, Unstable>
 }
 
-type Objective = { costs: Row[]; secondary: number[] }
+type Objective = { costs: Row[]; secondary: number[]; scales: number[] }
 type Edits = {
+  variables: string[]
+  penalties: Penalty[]
   markers: Marker[]
   targets: readonly number[]
   rules: readonly Rule[]
@@ -322,7 +442,7 @@ function dualEntering(state: State, objective: Objective, row: Row): Result.Resu
   let best = 0, bestRate = 1
   for (const [id, rate] of row.terms) {
     if (!Number.isFinite(rate)) return nonFinite("Non-finite pivot coefficient")
-    if (id >= 0 || rate <= tolerance) continue
+    if (id >= 0 || state.dummies.has(id) || rate <= tolerance) continue
     if (!best) {
       best = id
       bestRate = rate
@@ -410,6 +530,43 @@ function retain(
   return {
     values: Object.freeze(values),
     pivots,
+    revise: (id, replacement) => Result.gen(function* () {
+      const index = rules.findIndex((r) => r.id === id)
+      if (index < 0) return yield* lostMarker()
+      const old = rules[index]
+      const updated = replacement ? rules.with(index, replacement) : rules.toSpliced(index, 1)
+      const next = copy(state)
+      const costs = objective.costs.map(copyRow)
+      const penalties = edits.penalties.filter((p) => p.rule.id !== id)
+      const removed = edits.penalties.find((p) => p.rule.id === id)
+      // Reprice just the changed strengths from surviving error columns.
+      // Subtracting a huge penalty directly can erase a small surviving
+      // weight. Recompute the scale too if the smallest weight changed.
+      const changed = new Set<number>()
+      if (removed) changed.add(removed.marker.level)
+      if (replacement && "weight" in replacement) changed.add(level(replacement))
+      for (const i of changed) costs[i] = { value: 0, terms: new Map() }
+      yield* unconstrain(next, old, costs, removed?.marker)
+      if (replacement) {
+        if ("weight" in replacement) {
+          const row = expression(next, replacement)
+          if (!Number.isFinite(row.value)) return yield* nonFinite("Non-finite soft constraint")
+          penalties.push({ rule: replacement, marker: penalize(next, row, replacement, replacement.relation, costs) })
+        } else if (!(yield* constrain(next, replacement, costs))) {
+          // The required snapshot has already established feasibility.
+          return yield* Result.fail(new Unstable({ code: "PrecisionLoss", reason: "Inconsistent edit basis" }))
+        }
+      }
+      const all = [...markers, ...penalties.map((p) => p.marker)]
+      const scales = scalesFor(all)
+      for (const m of all) if (changed.has(m.level)) price(next, costs[m.level], m, scales[m.level])
+      const secondary = secondaryOrder(next, edits.variables, penalties)
+      const result = yield* minimize(next, costs, secondary)
+      const values = yield* checkSolution(result.values, updated)
+      return retain(next, { costs, secondary, scales }, {
+        ...edits, penalties, rules: updated, columns: editColumns(next, markers),
+      }, values, result.pivots)
+    }),
     update: (changes) => Result.gen(function* () {
       // Share unchanged rows and all coefficient maps until a pivot is needed.
       const next = { ...state, basis: new Map(state.basis) }
@@ -438,13 +595,13 @@ function retain(
         // The reduced cost includes the marker's own penalty. A target
         // shift changes only the contribution through the basic variables.
         for (const [i, cost] of costs.entries())
-          cost.value += ((cost.terms.get(above) ?? 0) - (i === level ? weight : 0)) * delta
+          cost.value += ((cost.terms.get(above) ?? 0) - (i === level ? weight / objective.scales[i] : 0)) * delta
       }
-      const goal = { costs, secondary: objective.secondary }
+      const goal = { costs, secondary: objective.secondary, scales: objective.scales }
       const count = yield* dualOptimize(next, goal, affected)
       const values = yield* checkSolution(yield* solution(next), rules)
       const index = count ? editColumns(next, markers) : columns
-      return retain(next, goal, { markers, targets: updated, rules, columns: index }, values, count)
+      return retain(next, goal, { ...edits, targets: updated, columns: index }, values, count)
     }),
   }
 }
@@ -462,6 +619,7 @@ export function startEdit(
     const result = yield* fit(next, stays, orderedSoft(rules))
     const values = yield* checkSolution(result.values, rules)
     const edits = {
+      penalties: result.penalties, variables: result.variables,
       markers: result.markers, targets: stays.map((p) => p.target), rules,
       columns: editColumns(next, result.markers),
     }

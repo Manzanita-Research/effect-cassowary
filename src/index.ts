@@ -1,5 +1,5 @@
 import { Data, Effect, Function, Option, Pipeable, Result, Schema } from "effect"
-import { createSession, type EditOptions, type EditSession } from "./edit.js"
+import { createSession, type EditOptions, type EditSession, type Snapshot } from "./edit.js"
 import {
   Conflict,
   Constraint,
@@ -12,14 +12,15 @@ import {
   type Solution,
   Unstable,
 } from "./model.js"
-import { build, checkSolution, constrain, copy, optimize, orderedSoft, type State } from "./tableau.js"
+import { build, checkSolution, constrain, copy, optimize, orderedSoft, type State, unconstrain } from "./tableau.js"
 
 export { beginEdit, EditOptions, type EditSession, endEdit, suggestValues } from "./edit.js"
 export {
   Conflict, Constraint, Preference, Problem, type Rule, SoftConstraint, Solution, Strength, Unstable,
 } from "./model.js"
 
-type Change = Result.Result<System, Conflict | Unstable>
+type Change<T = System> = Result.Result<T, Conflict | Unstable>
+type Revision = <T extends System | EditSession>(self: T) => Change<T extends System ? System : EditSession>
 export interface System extends Pipeable.Pipeable {
   readonly add: (constraint: Rule) => Change
   readonly remove: (id: string) => Change
@@ -57,6 +58,7 @@ const isSoft = (rule: Rule): rule is SoftConstraint => "weight" in rule
 const validPenalty = (rule: Rule) => (isSoft(rule) || "strength" in rule) ? validSoft(rule) : true
 const validRule = (rule: Rule) => validRequired(rule) && validPenalty(rule)
 const validStays = Schema.is(Problem.fields.stays)
+
 // A consistent free-variable order also makes solutions without stays
 // independent of the order in which coefficient keys were inserted.
 function own(c: Rule): Rule {
@@ -64,33 +66,49 @@ function own(c: Rule): Rule {
   return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
 }
 
-function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly Preference[] = []): System {
-  const has = (id: string) => typeof id === "string" && rules.some((c) => c.id === id)
+function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly Preference[] = []): Snapshot {
+  const lookup = (id: string) => typeof id === "string" ? rules.findIndex((c) => c.id === id) : -1
   const soft = orderedSoft(rules)
+  const revise: Snapshot["revise"] = (id, ...change) => {
+    const [input] = change
+    if (change.length && !validRule(change[0])) return invalid("Invalid constraint")
+    const index = lookup(id)
+    if (index < 0) return invalid("Unknown constraint ID " + id)
+    const old = rules[index]
+    const replacement = input === undefined ? undefined : { ...own(input), id }
+    const updated = replacement ? rules.with(index, replacement) : rules.toSpliced(index, 1)
+    // Soft rules enter the objective on suggest. A soft-only revision
+    // leaves the entire required basis available to both snapshots.
+    if (isSoft(old) && (!replacement || isSoft(replacement)))
+      return Result.succeed({ source: snapshot(state, updated, trackingStays), replacement })
+    return Result.gen(function* () {
+      const next = copy(state)
+      if (!isSoft(old)) yield* unconstrain(next, old)
+      if (replacement && !isSoft(replacement) && !(yield* constrain(next, replacement)))
+        return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
+      return { source: snapshot(next, updated, trackingStays), replacement }
+    })
+  }
   const system: System = {
     pipe: Pipeable.Prototype.pipe,
     add(input) {
       if (!validRule(input)) return invalid("Invalid constraint")
-      if (input.id !== undefined && has(input.id)) return invalid("Duplicate constraint ID " + input.id)
+      if (input.id !== undefined && lookup(input.id) >= 0) return invalid("Duplicate constraint ID " + input.id)
       const c = own(input)
       return Result.gen(function* () {
         const updated = [...rules, c]
-        if (isSoft(c)) return snapshot(state, updated, trackingStays)
+        if (isSoft(c)) return snapshot(state, updated, trackingStays).system
         const next = copy(state)
         if (!(yield* constrain(next, c)))
           return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
-        return snapshot(next, updated, trackingStays)
+        return snapshot(next, updated, trackingStays).system
       })
     },
     remove(id) {
-      if (!has(id)) return invalid("Unknown constraint ID " + id)
-      return compileAtBudget(rules.filter((c) => c.id !== id), state.maxPivots, trackingStays)
+      return Result.map(revise(id), ({ source }) => source.system)
     },
     replace(id, input) {
-      if (!has(id)) return invalid("Unknown constraint ID " + id)
-      if (!validRule(input)) return invalid("Invalid constraint")
-      const next = { ...own(input), id }
-      return compileAtBudget(rules.map((c) => (c.id === id ? next : c)), state.maxPivots, trackingStays)
+      return Result.map(revise(id, input), ({ source }) => source.system)
     },
     pin(variable, value) {
       return system.add({
@@ -105,8 +123,7 @@ function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly 
       return system.remove("pin:" + variable)
     },
     beginEdit(options) {
-      return createSession(state, rules, options, trackingStays, (next) =>
-        next.length || trackingStays.length ? snapshot(state, rules, next) : system)
+      return createSession(state, rules, options, trackingStays, source)
     },
     suggest(stays) {
       if (!validStays(stays)) return invalid("Invalid preferences")
@@ -116,17 +133,19 @@ function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly 
       })
     },
   }
-  return system
+  const source: Snapshot = {
+    system, revise,
+    release: (next) => next.length || trackingStays.length ? snapshot(state, rules, next).system : system,
+  }
+  return source
 }
 
-function compileAtBudget(
-  rules: readonly Rule[], maxPivots: number, trackingStays: readonly Preference[] = [],
-): Change {
+function compileAtBudget(rules: readonly Rule[], maxPivots: number): Change {
   return Result.gen(function* () {
     const required = rules.filter((r) => !isSoft(r))
     const state = yield* build(required, maxPivots)
     if (Option.isNone(state)) return yield* conflict(required, maxPivots)
-    return snapshot(state.value, rules, trackingStays)
+    return snapshot(state.value, rules).system
   })
 }
 
@@ -155,15 +174,17 @@ export const add: {
 
 /** Remove the named rule from a new snapshot. */
 export const remove: {
-  (id: string): (self: System) => Change
+  (id: string): Revision
+  (self: EditSession, id: string): Change<EditSession>
   (self: System, id: string): Change
-} = Function.dual(2, (self: System, id: string) => self.remove(id))
+} = Function.dual(2, (self: System | EditSession, id: string) => self.remove(id))
 
 /** Replace a rule in place in the ordering, keeping the original ID. */
 export const replace: {
-  (id: string, constraint: Rule): (self: System) => Change
+  (id: string, constraint: Rule): Revision
+  (self: EditSession, id: string, constraint: Rule): Change<EditSession>
   (self: System, id: string, constraint: Rule): Change
-} = Function.dual(3, (self: System, id: string, constraint: Rule) => self.replace(id, constraint))
+} = Function.dual(3, (self: System | EditSession, id: string, constraint: Rule) => self.replace(id, constraint))
 
 /** Add a required equality with ID `pin:<variable>`. */
 export const pin: {
