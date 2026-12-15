@@ -11,6 +11,40 @@ test("production host loads Basel, handles native input and fits the viewport", 
   assert.ok(url)
   const browser = await chromium.launch({ channel: "chrome" })
   t.after(() => browser.close())
+
+  await t.test("social crawlers get a large image without JavaScript", async () => {
+    const crawler = await browser.newPage({ javaScriptEnabled: false, userAgent: "Twitterbot/1.0" })
+    await crawler.goto(url)
+    const meta = await crawler.evaluate(() => {
+      const tags = document.head.querySelectorAll<HTMLMetaElement>(
+        'meta[property^="og:"], meta[name^="twitter:"]',
+      )
+      return Object.fromEntries(Array.from(tags, (m) => [m.getAttribute("property") || m.name, m.content]))
+    })
+    assert.equal(meta["og:url"], "https://cassowary.manzanita.dev/")
+    assert.equal(meta["og:type"], "website")
+    assert.equal(meta["twitter:card"], "summary_large_image")
+    for (const key of ["title", "description", "image", "image:alt"]) {
+      assert.ok(meta["og:" + key]?.trim(), "Missing og:" + key)
+      assert.equal(meta["twitter:" + key], meta["og:" + key])
+    }
+    assert.ok(meta["og:description"].length <= 125)
+
+    // Fetch the asset from the build under test, even before the public site updates.
+    const image = new URL(meta["og:image"])
+    assert.equal(image.origin, new URL(meta["og:url"]).origin)
+    const response = await crawler.goto(new URL(image.pathname, url).href)
+    assert.equal(response?.status(), 200)
+    assert.equal(meta["og:image:type"], "image/png")
+    assert.equal(response?.headers()["content-type"], meta["og:image:type"])
+    const size = await crawler.evaluate(() => {
+      const [img] = document.images
+      return [img.naturalWidth, img.naturalHeight]
+    })
+    assert.deepEqual(size, [Number(meta["og:image:width"]), Number(meta["og:image:height"])])
+    await crawler.close()
+  })
+
   const errors: string[] = []
   const load = async (page: Page) => {
     page.on("pageerror", (e) => errors.push(e.message))

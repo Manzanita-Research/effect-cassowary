@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <title>Effect Cassowary social card</title>
+    <style>
+      @font-face {
+        font-family: Basel;
+        src: url("./fonts/Basel.woff2") format("woff2");
+        font-weight: 300 700;
+      }
+      body {
+        margin: 0;
+        width: 1200px;
+        height: 630px;
+        background: #f9f8fa;
+        color: #19161d;
+        font-family: Basel, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body::before {
+        content: "";
+        position: absolute;
+        width: inherit;
+        height: inherit;
+        background: radial-gradient(circle, #bdb4ca 1.6px, transparent 2px) 10px 8px / 26px 26px;
+        mask-image: linear-gradient(90deg, transparent 42%, black 68%);
+      }
+      h1, p, svg { position: absolute; margin: 0; }
+      h1 {
+        top: 162px;
+        left: 67px;
+        font-size: 113px;
+        font-weight: 570;
+        line-height: 0.97;
+        letter-spacing: -1.8px;
+      }
+      p {
+        top: 425px;
+        left: 72px;
+        color: #564a64;
+        font-size: 36px;
+        font-weight: 430;
+        letter-spacing: -0.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Effect<br>Cassowary</h1>
+    <p>Linear constraints in TypeScript</p>
+    <svg width="1200" height="630" viewBox="0 0 1200 630" fill="currentColor" aria-hidden="true">
+      <path d="M544 673Q544 478 738 385L725 255 881 99 933 255 1115 385H920L881 515 994 682Z"/>
+      <path fill="#c478ff" d="M647 660C655 549 731 482 790 437L777 307 933 255 920 385 868 554 913 680Z"/>
+      <path fill="#78b6ff" d="M777 307 933 255 920 385 868 554 790 437Z"/>
+      <circle cx="855" cy="333" r="46" fill="white"/>
+      <circle cx="868" cy="333" r="25"/>
+      <path fill="#ff78e1" d="M881 424 933 411 920 541 855 567Z"/>
+      <g fill="white" stroke="currentColor" stroke-width="5">
+        <circle cx="725" cy="255" r="15"/>
+        <circle cx="881" cy="99" r="15"/>
+        <circle cx="933" cy="255" r="15"/>
+        <circle cx="1115" cy="385" r="15"/>
+        <circle cx="855" cy="567" r="15"/>
+      </g>
+      <g stroke="white" stroke-width="3">
+        <rect x="729" y="376" width="18" height="18"/>
+        <rect x="768" y="298" width="18" height="18"/>
+        <rect x="911" y="376" width="18" height="18"/>
+      </g>
+      <path transform="translate(892 105) rotate(-18)" stroke="white" stroke-width="9"
+        stroke-linejoin="round" paint-order="stroke" d="M0 0 7 75 25 57 40 88 56 80 41 50 67 48Z"/>
+    </svg>
+  </body>
+</html>
