@@ -20,7 +20,7 @@ table with the checkout SHA, runtime, OS, CPU and memory.
 | --- | --- | --- | --- |
 | v0.2.0 | [34d7936](https://github.com/Manzanita-Research/effect-cassowary/commit/34d7936937e469ca92de12f9f7395151a213a8df) | fresh `suggest` from compiled snapshot | explicitly recompile remaining rules |
 | v0.2.1 | [4b3a742](https://github.com/Manzanita-Research/effect-cassowary/commit/4b3a74296a9a4d684a3f191337b025076fc4c75c) | fresh `suggest` | named `remove` rebuilds internally |
-| Current | local build | `beginEdit` once, then `suggestValues` on each returned session | named `remove` rebuilds internally |
+| Current | local build | `beginEdit` once, then `suggestValues` on each returned session | incremental named `remove` |
 | kiwi.js 1.1.3 | locked dev dependency | one edit variable with `suggestValue` | `removeConstraint` |
 
 The harness builds the two releases from Git objects in ignored `bench/dist`
@@ -84,7 +84,13 @@ A failed check stops the run.
   These timings overlap. Kiwi lacks equivalent explanation and recoverable
   rejection APIs, so both entries are unsupported.
 
-The full run uses 10 warmup and 50 measured repetitions per cell, yielding
-400 measured pointer updates per drag cell and 50 samples elsewhere. The
+The second table repeats both traces on the same current build with fresh
+`suggest` calls. This controls for other changes since the releases. For
+removal, the current compile row gives the cost of rebuilding the same set
+of remaining rules. The harness measures `System.remove` on a hard pin.
+It does not measure removal during an active edit session.
+
+The full run uses 20 warmup and 100 measured repetitions per cell, yielding
+800 measured pointer updates per drag cell and 100 samples elsewhere. The
 clock is `process.hrtime.bigint()`. The median averages the middle pair for
 even counts and p95 uses nearest rank. Garbage collection is left enabled.

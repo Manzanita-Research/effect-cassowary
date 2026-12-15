@@ -28,6 +28,29 @@ function unwrap(result) {
   return result.success
 }
 
+function freshDrag(state, initial) {
+  return {
+    initialValues: unwrap(state.suggest(initial)),
+    prepare: (stays) => () => unwrap(state.suggest(stays)),
+  }
+}
+
+function retainedDrag(state, initial) {
+  // All preferences use the default weak priority. Only width0 changes.
+  const [edit, ...stays] = initial
+  let session = unwrap(state.beginEdit({ variables: [edit], stays }))
+  return {
+    initialValues: session.values,
+    prepare([{ variable, target }]) {
+      const targets = { [variable]: target }
+      return () => {
+        session = unwrap(session.suggestValues(targets))
+        return session.values
+      }
+    },
+  }
+}
+
 export async function cassowary(name) {
   build(name)
   const { compile, tryEdit, conflict } = await import(`./dist/${name}/dist/index.js`)
@@ -42,27 +65,8 @@ export async function cassowary(name) {
       read: (state) => unwrap(state.suggest([])),
       add: (state) => unwrap(state.add(pin)),
       remove: name === "v0.2.0" ? system : (state) => unwrap(state.remove(pin.id)),
-      drag(state, initial) {
-        if (name !== "current") {
-          return {
-            initialValues: unwrap(state.suggest(initial)),
-            prepare: (stays) => () => unwrap(state.suggest(stays)),
-          }
-        }
-        // All preferences use the default weak priority. Only width0 changes.
-        const [edit, ...stays] = initial
-        let session = unwrap(state.beginEdit({ variables: [edit], stays }))
-        return {
-          initialValues: session.values,
-          prepare([{ variable, target }]) {
-            const targets = { [variable]: target }
-            return () => {
-              session = unwrap(session.suggestValues(targets))
-              return session.values
-            }
-          },
-        }
-      },
+      drag: name === "current" ? retainedDrag : freshDrag,
+      control: name === "current" ? freshDrag : undefined,
       detect() {
         const base = Option.getOrThrow(unwrap(tableau.build(required, pivotLimit)))
         return () => unwrap(tableau.constrain(tableau.copy(base), invalid))

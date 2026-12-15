@@ -6,7 +6,10 @@ export const paths = {
 }
 
 function rule(id, coefficients, relation, rhs) {
-  return { id, label: id, coefficients, relation, rhs }
+  // Keep standalone diagnostics in the same coefficient order as compile.
+  const keys = Object.keys(coefficients).sort().reverse()
+  const ordered = Object.fromEntries(keys.map((k) => [k, coefficients[k]]))
+  return { id, label: id, coefficients: ordered, relation, rhs }
 }
 
 export function layout(size) {
