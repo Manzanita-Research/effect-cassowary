@@ -1,6 +1,6 @@
 import { Function, Pipeable, Result, Schema } from "effect"
 import type { System } from "./index.js"
-import { invalid, Preference, Solution, type Rule, type Unstable } from "./model.js"
+import { invalid, own, type Conflict, Preference, Solution, type Rule, type Unstable } from "./model.js"
 import { startEdit, type EditHandle, type State } from "./tableau.js"
 
 export const EditOptions = Schema.Struct({
@@ -25,7 +25,10 @@ export interface EditSession extends Pipeable.Pipeable {
   readonly values: Solution
   /** Change one or more registered targets together, leaving this snapshot usable. */
   readonly suggestValues: (targets: Solution) => Update
-  /** Return the source system, preserving its pins and named rules. */
+  /** Revise a named rule without releasing any edit targets. */
+  readonly remove: (id: string) => Result.Result<EditSession, Conflict | Unstable>
+  readonly replace: (id: string, rule: Rule) => Result.Result<EditSession, Conflict | Unstable>
+  /** Return the system with all successful rule revisions. */
   readonly endEdit: () => System
 }
 
@@ -61,6 +64,16 @@ function session(system: System, indices: ReadonlyMap<string, number>, handle: E
       }
       return Result.map(handle.update(changes), (next) => session(system, indices, next))
     },
+    remove: (id) => Result.gen(function* () {
+      const revised = yield* system.remove(id)
+      const next = yield* handle.revise(id)
+      return session(revised, indices, next)
+    }),
+    replace: (id, input) => Result.gen(function* () {
+      const revised = yield* system.replace(id, input)
+      const next = yield* handle.revise(id, { ...own(input), id })
+      return session(revised, indices, next)
+    }),
     endEdit: () => system,
   })
 }

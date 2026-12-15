@@ -4,6 +4,7 @@ import {
   Conflict,
   Constraint,
   invalid,
+  own,
   pivotLimit,
   type Preference,
   Problem,
@@ -19,7 +20,8 @@ export {
   Conflict, Constraint, Preference, Problem, type Rule, SoftConstraint, Solution, Strength, Unstable,
 } from "./model.js"
 
-type Change = Result.Result<System, Conflict | Unstable>
+type Change<T = System> = Result.Result<T, Conflict | Unstable>
+type Revision = <T extends System | EditSession>(self: T) => Change<T extends System ? System : EditSession>
 export interface System extends Pipeable.Pipeable {
   readonly add: (constraint: Rule) => Change
   readonly remove: (id: string) => Change
@@ -57,12 +59,6 @@ const isSoft = (rule: Rule): rule is SoftConstraint => "weight" in rule
 const validPenalty = (rule: Rule) => (isSoft(rule) || "strength" in rule) ? validSoft(rule) : true
 const validRule = (rule: Rule) => validRequired(rule) && validPenalty(rule)
 const validStays = Schema.is(Problem.fields.stays)
-// A consistent free-variable order also makes solutions without stays
-// independent of the order in which coefficient keys were inserted.
-function own(c: Rule): Rule {
-  const keys = Object.keys(c.coefficients).sort().reverse()
-  return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
-}
 
 function snapshot(state: State, rules: readonly Rule[]): System {
   const lookup = (id: string) => typeof id === "string" ? rules.findIndex((c) => c.id === id) : -1
@@ -166,15 +162,17 @@ export const add: {
 
 /** Remove the named rule from a new snapshot. */
 export const remove: {
-  (id: string): (self: System) => Change
+  (id: string): Revision
+  (self: EditSession, id: string): Change<EditSession>
   (self: System, id: string): Change
-} = Function.dual(2, (self: System, id: string) => self.remove(id))
+} = Function.dual(2, (self: System | EditSession, id: string) => self.remove(id))
 
 /** Replace a rule in place in the ordering, keeping the original ID. */
 export const replace: {
-  (id: string, constraint: Rule): (self: System) => Change
+  (id: string, constraint: Rule): Revision
+  (self: EditSession, id: string, constraint: Rule): Change<EditSession>
   (self: System, id: string, constraint: Rule): Change
-} = Function.dual(3, (self: System, id: string, constraint: Rule) => self.replace(id, constraint))
+} = Function.dual(3, (self: System | EditSession, id: string, constraint: Rule) => self.replace(id, constraint))
 
 /** Add a required equality with ID `pin:<variable>`. */
 export const pin: {
