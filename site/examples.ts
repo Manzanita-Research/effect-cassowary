@@ -33,11 +33,23 @@ export const examples = {
   },
 } as const
 
+// Keep the reusable rules separate from the one-off equality in a numeric replay.
+class Layout {
+  readonly required: readonly C.Constraint[]
+  readonly system: C.System
+
+  constructor(required: readonly C.Constraint[], system: C.System) {
+    this.required = required
+    this.system = system
+  }
+}
+
 export const Frame = S.Struct({
   example: Example,
   rules: S.Array(S.String),
   locks: S.Array(S.String),
   values: C.Solution,
+  layout: S.instanceOf(Layout),
   problem: C.Problem,
 })
 export type Frame = typeof Frame.Type
@@ -103,37 +115,46 @@ function constraints({ example, rules, locks, values }: Settings) {
   return required
 }
 
+export function refresh(settings: Settings) {
+  const required = constraints(settings)
+  return Result.flatMap(C.compile(required), (system) =>
+    fit({ ...settings, layout: new Layout(required, system) }),
+  )
+}
+
 // Pointer targets are preferences. Numeric entries must be exact, so a rejected
 // entry can explain the conflict without replacing the last feasible drawing.
-export function fit(model: Settings, targets: C.Solution = {}, exact?: C.Constraint) {
+export function fit(model: Settings & { layout: Layout }, targets: C.Solution = {}, exact?: C.Constraint) {
   const { rows, fields } = examples[model.example]
   const stays = rows.flatMap((row) =>
-    fields.map((field) => {
+    fields.map((field): C.Preference => {
       const variable = row + field
       const target = targets[variable]
+      if (target !== undefined) return { variable, target, strength: "strong", weight: 1 }
       return {
         variable,
-        target: target ?? model.values[variable],
-        weight: target !== undefined ? 100 : field === "width" && row !== "B" ? 2 : 1,
+        target: model.values[variable],
+        strength: "weak",
+        weight: field === "width" && row !== "B" ? 2 : 1,
       }
     }),
   )
-  const required = constraints(model)
+  const { required, system } = model.layout
   return Result.gen(function* () {
-    const base = yield* C.compile(required)
     if (exact) {
-      const edit = yield* base.pipe(C.tryEdit(exact, stays))
-      if (edit._tag === "Rejected") return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts }))
+      const edit = yield* system.pipe(C.tryEdit(exact, stays))
+      if (edit._tag === "Rejected")
+        return yield* Result.fail(new C.Conflict({ conflicts: edit.conflicts, ids: edit.ids ?? edit.conflicts }))
       return { ...model, values: edit.values, problem: { required: [...required, exact], stays } }
     }
-    const values = yield* base.pipe(C.suggest(stays))
+    const values = yield* system.pipe(C.suggest(stays))
     return { ...model, values, problem: { required, stays } }
   })
 }
 
 export function initial(example: Example): Frame {
   const { start, defaults } = examples[example]
-  return Result.getOrThrow(fit({ example, locks: [], rules: defaults, values: start }))
+  return Result.getOrThrow(refresh({ example, locks: [], rules: defaults, values: start }))
 }
 
 export function source(problem: C.Problem) {
@@ -144,8 +165,8 @@ export function source(problem: C.Problem) {
     return `    rule(${JSON.stringify(label)}, { ${terms} }, "${relation}", ${rhs}),`
   })
   const stays = problem.stays.map(
-    ({ variable, target, weight }) =>
-      `    { variable: "${variable}", target: ${target}, weight: ${weight} },`,
+    ({ variable, target, strength = "weak", weight }) =>
+      `    { variable: "${variable}", target: ${target}, strength: "${strength}", weight: ${weight} },`,
   )
   return [
     'import { Result } from "effect"',

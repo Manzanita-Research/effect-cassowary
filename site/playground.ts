@@ -1,6 +1,6 @@
 import { Effect, Result, Schema as S } from "effect"
 import { Command, UiSchema } from "effect/ui"
-import { fit, Frame, initial, Example, toggle } from "./examples.ts"
+import { fit, Frame, initial, Example, refresh, toggle } from "./examples.ts"
 
 const pointer = { x: S.Number, y: S.Number, pointerId: S.Number }
 const Drag = S.Struct({ ...pointer, row: S.String, before: Frame })
@@ -43,14 +43,14 @@ export function start(example: Example): Model {
   return { frame: initial(example), drag: null, draft: null, error: "", code: false, copy: "" }
 }
 
-function apply(model: Model, result: ReturnType<typeof fit>): Model {
+function apply(model: Model, result: ReturnType<typeof fit>, drag: Model["drag"] = null): Model {
   if (Result.isFailure(result)) {
     const failure = result.failure
     const error =
       failure._tag === "Conflict" ? "Conflict — " + failure.conflicts.join(" · ") : failure.reason
     return { ...model, error, draft: null, copy: "" }
   }
-  return { ...model, frame: result.success, draft: null, error: "", copy: "" }
+  return { ...model, frame: result.success, drag, draft: null, error: "", copy: "" }
 }
 
 function move(model: Model, base: Frame, row: string, dx: number, dy: number): Model {
@@ -64,7 +64,8 @@ function move(model: Model, base: Frame, row: string, dx: number, dy: number): M
     target[row + "x"] = Math.round(v[row + "x"] + dx)
     if (base.example === "quad") target[row + "y"] = Math.round(v[row + "y"] + dy)
   }
-  return apply(model, fit(base, target))
+  // Deltas start at pointerdown, while stays follow each successful move.
+  return apply(model, fit(model.frame, target), model.drag)
 }
 
 export function update(m: Model, msg: Msg): Model {
@@ -73,9 +74,9 @@ export function update(m: Model, msg: Msg): Model {
     case "Select":
       return start(msg.example)
     case "Lock":
-      return apply(m, fit({ ...frame, locks: toggle(frame.locks, msg.row) }))
+      return apply(m, refresh({ ...frame, locks: toggle(frame.locks, msg.row) }))
     case "Toggle":
-      return apply(m, fit({ ...frame, rules: toggle(frame.rules, msg.rule) }))
+      return apply(m, refresh({ ...frame, rules: toggle(frame.rules, msg.rule) }))
     case "Draft":
       return { ...m, draft: msg, error: "" }
     case "Commit": {
