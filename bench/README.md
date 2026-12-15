@@ -1,5 +1,7 @@
 # Interactive solver benchmark
 
+[Measured results and recommendation](RESULTS.md)
+
 Use a clean checkout with Git history and Node 24 or 26. For a shallow
 checkout, first fetch the release commits with `git fetch origin --tags`.
 
