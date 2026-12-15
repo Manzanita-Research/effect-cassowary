@@ -129,7 +129,11 @@ const revisions = Result.gen(function* () {
 })
 ```
 
-`remove`, `replace`, `pin` and `release` work as methods, direct calls and pipeline steps. Replacement preserves the addressed ID and row position. Removal and replacement rebuild the basis with the original pivot budget. Reserve IDs starting with `pin:` for pins. A pin adds a hard equality named `pin:<variable>`. Release removes that ID.
+`remove`, `replace`, `pin` and `release` work as methods, direct calls and pipeline steps. Replacement preserves the addressed ID and row position. You can replace a required rule with a soft rule or vice versa. An unknown or already removed ID fails with `Unstable` code `InvalidInput`.
+
+Removal reuses the existing basis. A required rule needs at most one pivot to isolate its row. With `maxPivots: 0`, that pivot fails with `PivotLimit`. A replacement then inserts only the new rule. The next `suggest` optimizes the remaining soft rules and your preferences. Earlier snapshots keep their original rules and pivot budget.
+
+Reserve IDs starting with `pin:` for pins. A pin adds a hard equality named `pin:<variable>`. Release removes that ID.
 
 Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
 

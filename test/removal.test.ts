@@ -15,9 +15,9 @@ const targets = (x: number, y: number): C.Preference[] => [
   { variable: "y", target: y, weight: 1 },
 ]
 
-function compare(system: C.System, required: C.Constraint[]) {
+function compare(system: C.System, required: C.Constraint[], soft: C.SoftConstraint[] = []) {
   for (const stays of [targets(0, 0), targets(12, 12), targets(7, 2)]) {
-    const fresh = Result.getOrThrow(C.solveResult({ required, stays }))
+    const fresh = Result.getOrThrow(C.solveResult({ required, soft, stays }))
     assert.deepEqual(Result.getOrThrow(system.suggest(stays)), fresh)
   }
 }
@@ -108,5 +108,41 @@ test("remove, release and replace retain a basis that cannot be rebuilt within b
     const values = Result.getOrThrow(change.pipe(Result.flatMap(C.suggest([]))))
     assert.ok(values.x <= 5 && values.y <= 5 && values.x + values.y >= 8)
   }
+  const soft = Result.getOrThrow(pinned.replace("pin:x", { ...z, weight: 1 }))
+  assert.equal(Result.getOrThrow(soft.suggest([])).z, 2)
+  assert.equal(Result.getOrThrow(soft.remove("pin:x").pipe(Result.flatMap(C.suggest([])))).z, undefined)
   assert.deepEqual(Result.getOrThrow(pinned.suggest([])), { x: 5, y: 3 })
+})
+
+test("soft penalties disappear independently across changes of relation and strength", () => {
+  const span = rule("span", { x: 1, y: 1 }, "=", 10)
+  const hard = rule("limit", { x: 1 }, "<=", 5)
+  const other = { ...rule("other", { y: 1 }, "=", 6), weight: 3 }
+  const base = Result.getOrThrow(C.compile([hard, span, other]))
+  for (const relation of ["=", "<=", ">="] as const) {
+    const rhs = relation === "<=" ? -4 : 4
+    const penalty: C.SoftConstraint = {
+      ...rule("limit", { x: 1, y: -1 }, relation, rhs), weight: 1, strength: "strong",
+    }
+    const soft = Result.getOrThrow(base.replace("limit", penalty))
+    const weaker = { ...penalty, weight: 1, strength: "weak" as const }
+    const moved = Result.getOrThrow(soft.replace("limit", weaker))
+    compare(soft, [span], [penalty, other])
+    compare(moved, [span], [weaker, other])
+    compare(Result.getOrThrow(soft.remove("limit")), [span], [other])
+    compare(Result.getOrThrow(moved.replace("limit", hard)), [hard, span], [other])
+    compare(Result.getOrThrow(soft.remove("other")), [span], [penalty])
+  }
+  compare(base, [hard, span], [other])
+})
+
+test("a zero pivot budget allows dropping a basic marker and rejects a required pivot atomically", () => {
+  const bound = rule("active", { x: 1 }, ">=", 4)
+  const loose = rule("loose", { x: 1 }, ">=", 2)
+  const base = Result.getOrThrow(C.compile([bound, loose], { maxPivots: 0 }))
+  const failure = base.remove("active")
+  assert.ok(Result.isFailure(failure) && failure.failure instanceof C.Unstable)
+  assert.equal(failure.failure.code, "PivotLimit")
+  assert.deepEqual(Result.getOrThrow(base.remove("loose").pipe(Result.flatMap(C.suggest([])))), { x: 4 })
+  assert.deepEqual(Result.getOrThrow(base.suggest([])), { x: 4 })
 })

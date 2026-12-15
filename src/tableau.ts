@@ -123,8 +123,12 @@ function markerExit(state: State, marker: number) {
     const rank = state.dummies.has(id) ? 0 : id >= 0 ? 3 : rate < 0 ? 1 : 2
     const distance = id >= 0 ? 0 : Math.max(0, row.value) / Math.abs(rate)
     if (!Number.isFinite(distance)) return nonFinite("Non-finite marker distance")
-    if (!best || rank < best.rank || (rank === best.rank &&
-      (distance < best.distance || (distance === best.distance && id < best.id)))) {
+    if (
+      !best ||
+      rank < best.rank ||
+      (rank === best.rank && distance < best.distance) ||
+      (rank === best.rank && distance === best.distance && id < best.id)
+    ) {
       best = { id, row, rank, distance }
     }
   }
@@ -135,11 +139,12 @@ const lostMarker = () => Result.fail(new Unstable({ code: "PrecisionLoss", reaso
 
 export function unconstrain(state: State, c: Constraint) {
   return Result.gen(function* () {
-    const marker = c.id === undefined ? undefined : state.markers.get(c.id)
-    if (marker === undefined || c.id === undefined) return yield* lostMarker()
+    if (c.id === undefined) return yield* lostMarker()
+    const marker = state.markers.get(c.id)
+    if (marker === undefined) return yield* lostMarker()
     if (!state.basis.has(marker)) {
       const { id, row } = yield* markerExit(state, marker)
-      if (!state.maxPivots) return yield* pivotLimitReached()
+      if (state.maxPivots === 0) return yield* pivotLimitReached()
       state.basis.delete(id)
       term(row, id, -1)
       insert(state, row, marker)
