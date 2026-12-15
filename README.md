@@ -139,7 +139,33 @@ const revisions = Result.gen(function* () {
 
 Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
 
-When weighted costs tie at all three strengths, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with preferences participate in this tie-break. All strengths and the tie-break share one pivot budget.
+When weighted costs tie at all three strengths, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with stays or single-variable soft equations participate in this tie-break. All strengths and the tie-break share one pivot budget.
+
+## Prefer a ratio or a bound
+
+Using the repository build and imports from the first example, give two columns 30 units and aim for a 2∶1 split. The gap has room for at most 6 units, so it falls 2 short of the preferred minimum.
+
+```ts
+const columns = {
+  required: [
+    { label: "span", coefficients: { left: 1, right: 1 }, relation: "=", rhs: 30 },
+    { label: "space", coefficients: { gap: 1 }, relation: "<=", rhs: 6 },
+  ],
+  soft: [
+    { id: "ratio", label: "double", coefficients: { left: 1, right: -2 },
+      relation: "=", rhs: 0, weight: 2, strength: "strong" },
+    { id: "gap", label: "breathing room", coefficients: { gap: 1 },
+      relation: ">=", rhs: 8, weight: 1 },
+  ],
+  stays: [],
+} satisfies C.Problem
+
+console.log(Result.getOrThrow(C.solveResult(columns))) // { left: 20, right: 10, gap: 6 }
+```
+
+Each `SoftConstraint` has a positive finite `weight` and an optional `strength` that defaults to `"weak"`. It competes with stays at the same strength. An equation costs its weight times the absolute difference between the two sides. A bound costs only the weighted excess above a maximum or shortfall below a minimum. Only required rules can conflict.
+
+For snapshots, use `C.compile([...columns.required, ...columns.soft])`. A rule with a weight is soft. The same `add`, `tryEdit`, `replace` and `remove` operations work for both kinds of rules. IDs must be unique across both lists. Each `suggest` keeps the snapshot’s soft rules and supplies fresh stays.
 
 ## Validation and failures
 
