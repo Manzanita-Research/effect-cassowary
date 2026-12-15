@@ -1,5 +1,5 @@
 import { Option, Result } from "effect"
-import { type Constraint, type Preference, type Solution, Unstable } from "./model.js"
+import { type Constraint, type Preference, type Solution, Strength, Unstable } from "./model.js"
 
 const tolerance = 1e-9
 // Only a solve owns mutable rows. Zero and positive ids denote unconstrained
@@ -39,10 +39,10 @@ function variable(state: State, name: string) {
 }
 // Store the solved form in every row so adding another relation only needs
 // one substitution pass. A fresh objective can reuse this feasible basis.
-function insert(state: State, row: Row, key: number, objective?: Row) {
+function insert(state: State, row: Row, key: number, costs: readonly Row[] = []) {
   isolate(row, key)
   for (const basic of state.basis.values()) substitute(basic, key, row)
-  if (objective) substitute(objective, key, row)
+  for (const cost of costs) substitute(cost, key, row)
   state.basis.set(key, row)
 }
 // Only a successful false proves infeasibility. Never reduce an unstable
@@ -76,7 +76,7 @@ export function constrain(state: State, c: Constraint): Result.Result<boolean, U
   term(row, artificial, row.value >= 0 ? -1 : 1)
   insert(state, row, artificial)
   const objective = { value: row.value, terms: new Map(row.terms) }
-  return Result.map(minimize(state, objective), () => {
+  return Result.map(minimize(state, [objective]), () => {
     if (Math.abs(objective.value) > tolerance) return false
     const redundant = state.basis.get(artificial)
     state.basis.delete(artificial)
@@ -100,15 +100,21 @@ export function build(cs: readonly Constraint[], maxPivots: number) {
     return Option.some(state)
   })
 }
+const level = (p: Preference) => Strength.literals.indexOf(p.strength ?? "weak")
+
 export function optimize(state: State, stays: readonly Preference[]) {
-  const cost: Row = { value: 0, terms: new Map() }
-  // Keep small positive weights visible to the tableau's zero test. A
-  // common scale preserves the primary objective and its set of optima.
-  const least = stays.reduce((w, p) => Math.min(w, p.weight), 1)
-  const scale = least <= tolerance ? least : 1
-  const ordered = stays.toSorted((a, b) =>
-    a.variable < b.variable ? -1 : a.variable > b.variable ? 1 : a.target - b.target || a.weight - b.weight,
-  )
+  const costs: Row[] = Strength.literals.map(() => ({ value: 0, terms: new Map() }))
+  // Scale each level independently so tiny weights survive the zero test
+  // without amplifying unrelated weights at other levels.
+  const scales = costs.map(() => 1)
+  for (const p of stays) {
+    const i = level(p)
+    if (p.weight <= tolerance) scales[i] = Math.min(scales[i], p.weight)
+  }
+  const ordered = stays.toSorted((a, b) => {
+    if (a.variable !== b.variable) return a.variable < b.variable ? -1 : 1
+    return a.target - b.target || a.weight - b.weight || level(a) - level(b)
+  })
   for (const p of ordered) {
     const id = variable(state, p.variable)
     const row: Row = { value: -p.target, terms: new Map([[id, 1]]) }
@@ -118,23 +124,23 @@ export function optimize(state: State, stays: readonly Preference[]) {
       below = --state.last
     term(row, above, -1)
     term(row, below, 1)
-    term(cost, above, p.weight / scale)
-    term(cost, below, p.weight / scale)
+    const i = level(p)
+    term(costs[i], above, p.weight / scales[i])
+    term(costs[i], below, p.weight / scales[i])
     // Substitution can expose a different free variable. Use it to meet
     // this target before introducing a nonzero error into the basis.
     const free = Array.from(row.terms.keys()).find((key) => key >= 0)
-    insert(state, row, free ?? (row.value < 0 ? below : above), cost)
+    insert(state, row, free ?? (row.value < 0 ? below : above), costs)
   }
   const names = [...new Set(ordered.map((p) => p.variable))]
-  return minimize(state, cost, names.map((name) => variable(state, name)))
+  return minimize(state, costs, names.map((name) => variable(state, name)))
 }
 const nonFinite = (reason: string) => Result.fail(new Unstable({ code: "NonFinite", reason }))
 
 // Only zero-cost directions can improve a secondary objective. For each
 // column, its first nonzero coefficient in name order decides the sign.
 // Keep Bland's ordering among eligible columns without perturbing weights.
-function tieColumn(state: State, cost: Row, secondary: readonly number[]) {
-  const fixed = new Set(cost.terms.keys())
+function tieColumn(state: State, fixed: Set<number>, secondary: readonly number[]) {
   let entering = 0
   for (const key of secondary) {
     const row = state.basis.get(key)
@@ -148,16 +154,27 @@ function tieColumn(state: State, cost: Row, secondary: readonly number[]) {
   return entering
 }
 
-function minimize(state: State, cost: Row, secondary: readonly number[] = []): Result.Result<Solution, Unstable> {
+function minimize(
+  state: State,
+  costs: readonly Row[],
+  secondary: readonly number[] = [],
+): Result.Result<Solution, Unstable> {
   // Bland's ordering on restricted ids prevents zero-step pivot cycles.
   for (let pivots = 0; ; pivots++) {
-    if (!Number.isFinite(cost.value)) return nonFinite("Non-finite objective")
+    // Each column is a lexicographic reduced cost. Only its first nonzero
+    // entry can decide whether the direction improves the objective.
+    const fixed = new Set<number>()
     let entering = 0
-    for (const [id, n] of cost.terms) {
-      if (!Number.isFinite(n)) return nonFinite("Non-finite objective coefficient")
-      if (n < -tolerance && id < entering) entering = id
+    for (const cost of costs) {
+      if (!Number.isFinite(cost.value)) return nonFinite("Non-finite objective")
+      for (const [id, n] of cost.terms) {
+        if (!Number.isFinite(n)) return nonFinite("Non-finite objective coefficient")
+        if (fixed.has(id)) continue
+        if (n < -tolerance && id < entering) entering = id
+        fixed.add(id)
+      }
     }
-    if (!entering && secondary.length) entering = tieColumn(state, cost, secondary)
+    if (!entering && secondary.length) entering = tieColumn(state, fixed, secondary)
     if (!entering) {
       const values = Object.fromEntries(
         Array.from(state.ids, ([name, id]) => [name, state.basis.get(id)?.value ?? 0]),
@@ -186,7 +203,7 @@ function minimize(state: State, cost: Row, secondary: readonly number[] = []): R
       return Result.fail(new Unstable({ code: "Unbounded", reason: "Unbounded objective" }))
     state.basis.delete(leaving)
     term(row, leaving, -1)
-    insert(state, row, entering, cost)
+    insert(state, row, entering, costs)
   }
 }
 export function copy(state: State): State {
