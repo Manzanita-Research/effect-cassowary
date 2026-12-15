@@ -41,6 +41,9 @@ function uniqueIds(rows: readonly Constraint[]) {
   return true
 }
 
+// Each new restricted symbol gets a fresh pair of negative ids. Odd
+// ids identify zero-valued dummies without a separate lookup table.
+export const isDummy = (id: number) => id < 0 && (id & 1) !== 0
 export const tolerance = 1e-9
 export const pivotLimit = 10_000
 export const Problem = S.Struct({

@@ -146,3 +146,43 @@ test("a zero pivot budget allows dropping a basic marker and rejects a required 
   assert.deepEqual(Result.getOrThrow(base.remove("loose").pipe(Result.flatMap(C.suggest([])))), { x: 4 })
   assert.deepEqual(Result.getOrThrow(base.suggest([])), { x: 4 })
 })
+
+test("reusing a reference count slot never aliases a name on a sibling snapshot", () => {
+  const get = Result.getOrThrow
+  const original = get(C.compile([
+    rule("anchor", { anchor: 1 }, "=", 2),
+    rule("move", { x: 1, anchor: -1 }, "=", 3),
+  ]))
+  const bare = get(original.remove("move"))
+  let branch = get(bare.add(rule("move", { y: 1 }, "=", 9)))
+  const sibling = get(bare.add(rule("move", { z: 1 }, "=", 10)))
+  for (let i = 0; i < 64; i++) {
+    const name = "v" + i
+    branch = get(branch.replace("move", rule("other", { [name]: 1, anchor: -1 }, "=", i)))
+    assert.deepEqual(get(branch.suggest([])), { anchor: 2, [name]: i + 2 })
+  }
+  assert.deepEqual(get(get(branch.remove("move")).suggest([])), { anchor: 2 })
+  assert.deepEqual(get(sibling.suggest([])), { anchor: 2, z: 10 })
+  assert.deepEqual(get(bare.suggest([])), { anchor: 2 })
+  assert.deepEqual(get(original.suggest([])), { anchor: 2, x: 5 })
+})
+
+test("a temporary feasibility variable can leave after several pivots without affecting a fork", () => {
+  const get = Result.getOrThrow
+  const names = ["x", "y", "z"]
+  const bounds = names.flatMap((name) => [
+    rule(name + "min", { [name]: 1 }, ">=", 0),
+    rule(name + "max", { [name]: 1 }, "<=", 4),
+  ])
+  const sum = rule("sum", { x: 1, y: 1, z: 1 }, ">=", 11)
+  const base = get(C.compile(bounds))
+  const tight = get(base.add(sum))
+  const weak = names.map((variable) => ({ variable, target: 0, weight: 1 }))
+  const zero = { x: 0, y: 0, z: 0 }
+  const moved = get(tight.beginEdit({ variables: weak }))
+  assert.deepEqual(moved.values, { x: 3, y: 4, z: 4 })
+  assert.deepEqual(get(moved.remove("sum")).values, zero)
+  assert.deepEqual(get(get(tight.remove("sum")).suggest(weak)), zero)
+  assert.deepEqual(get(base.suggest(weak)), zero)
+  assert.deepEqual(get(tight.suggest(weak)), moved.values)
+})

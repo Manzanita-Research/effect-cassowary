@@ -1,28 +1,57 @@
 import { Option, Result, Schema } from "effect"
-import { dualOptimize, rowsOf, shift, transpose, type Dual } from "./dual.js"
+import { dualOptimize, primalOptimize, rowsOf, shift, transpose, type Dual } from "./dual.js"
 import { Row } from "./row.js"
 import { checkSolution, write } from "./solution.js"
 import {
-  type Constraint, nonFinite, type Preference, Problem, type Rule, type SoftConstraint,
+  type Constraint, isDummy, nonFinite, type Preference, Problem, type Rule, type SoftConstraint,
   type Solution, Strength, tolerance, Unstable,
 } from "./model.js"
 
 // Only a solve owns mutable rows. Zero and positive ids denote unconstrained
 // external variables. Negative ids denote restricted variables, including
 // dummy markers fixed at zero for required equations.
+type Variable = { readonly id: number; readonly slot: number }
 type Metadata = {
-  ids: Map<string, number>
+  ids: Map<string, Variable>
   next: number
-  references: Map<string, number>
-  markers: Map<string, number>
-  dummies: Set<number>
+  references: number[]
+  vacant: number[]
+  markers: { id: string; key: number }[]
   last: number
   readonly maxPivots: number
 }
-export type State = Metadata & { basis: Map<number, Row> }
+export type State = Metadata & { basis: Map<number, Row>; sharedIds: boolean }
+
+function mutableIds(state: State) {
+  if (state.sharedIds) {
+    state.ids = new Map(state.ids)
+    state.sharedIds = false
+  }
+  return state.ids
+}
+
+// Reserve the adjacent odd id for a dummy. Ordering by allocation time
+// is unchanged, including for degenerate pivots.
+function restricted(state: State, dummy = false) {
+  state.last -= 2
+  return dummy ? state.last + 1 : state.last
+}
+
 function variable(state: State, name: string) {
-  const id = state.ids.get(name) ?? state.next++
-  state.ids.set(name, id)
+  const found = state.ids.get(name)
+  if (found !== undefined) return found
+  // Reuse the count slot when a name disappears. Symbol ids stay unique
+  // across revisions so an old tableau symbol can never alias a new one.
+  const slot = state.vacant.pop() ?? state.references.length
+  state.references[slot] = 0
+  const entry = { id: state.next++, slot }
+  mutableIds(state).set(name, entry)
+  return entry
+}
+
+function reference(state: State, name: string) {
+  const { id, slot } = variable(state, name)
+  state.references[slot]++
   return id
 }
 // Store the solved form in every row so adding another relation only needs
@@ -40,8 +69,7 @@ function insert(state: State, row: Row, key: number, costs: readonly Row[], fres
 function expression(state: State, c: Constraint): Row {
   const row = new Row(-c.rhs)
   for (const [name, n] of Object.entries(c.coefficients)) {
-    state.references.set(name, (state.references.get(name) ?? 0) + 1)
-    const id = variable(state, name),
+    const id = reference(state, name),
       basic = state.basis.get(id)
     if (basic) row.add(basic, n)
     else row.term(id, n)
@@ -56,9 +84,8 @@ export function constrain(state: State, c: Constraint, costs: readonly Row[] = [
   const firstNew = state.next
   const row = expression(state, c)
   if (!Number.isFinite(row.value)) return nonFinite("Non-finite constraint")
-  const marker = --state.last
-  if (c.id !== undefined) state.markers.set(c.id, marker)
-  if (c.relation === "=") state.dummies.add(marker)
+  const marker = restricted(state, c.relation === "=")
+  if (c.id !== undefined) state.markers.push({ id: c.id, key: marker })
   row.append(marker, c.relation === ">=" ? -1 : 1)
   for (const id of row.ids)
     if (id >= 0) {
@@ -68,7 +95,7 @@ export function constrain(state: State, c: Constraint, costs: readonly Row[] = [
   if (Math.abs(row.value) < tolerance) row.value = 0
   // Keep even a dependent equation. If an earlier equation is removed,
   // its marker can pivot through this zero-valued dummy row.
-  if (c.relation === "=" && row.ids.every((id) => state.dummies.has(id))) {
+  if (c.relation === "=" && row.ids.every(isDummy)) {
     if (row.value !== 0) return Result.succeed(false)
     insert(state, row, marker, costs, true)
     return Result.succeed(true)
@@ -79,23 +106,21 @@ export function constrain(state: State, c: Constraint, costs: readonly Row[] = [
   }
   // Phase I. A restricted pivot can drive *other* slacks below zero.
   // Introduce a temporary basic and minimize it with the usual ratio test.
-  const artificial = --state.last
+  const artificial = restricted(state)
   row.append(artificial, row.value >= 0 ? -1 : 1)
   insert(state, row, artificial, costs, true)
   const objective = row.copy()
-  return Result.map(minimize(state, [objective], [], costs), () => {
+  return Result.map(minimizeRows(state, [objective], [], artificial, costs), () => {
     if (Math.abs(objective.value) > tolerance) return false
     const redundant = state.basis.get(artificial)
     state.basis.delete(artificial)
     if (redundant) {
-      const next = redundant.ids.find((id) => !state.dummies.has(id))
+      const next = redundant.ids.find((id) => !isDummy(id))
       if (next !== undefined) {
         redundant.value = 0
         insert(state, redundant, next, costs)
       }
     }
-    for (const basic of state.basis.values()) basic.drop(artificial)
-    for (const cost of costs) cost.drop(artificial)
     return true
   })
 }
@@ -108,7 +133,7 @@ function markerExit(state: State, marker: number) {
     const rate = row.get(marker)
     if (rate === undefined) continue
     if (!Number.isFinite(rate)) return nonFinite("Non-finite marker coefficient")
-    const rank = state.dummies.has(id) ? 0 : id >= 0 ? 3 : rate < 0 ? 1 : 2
+    const rank = isDummy(id) ? 0 : id >= 0 ? 3 : rate < 0 ? 1 : 2
     const distance = id >= 0 ? 0 : Math.max(0, row.value) / Math.abs(rate)
     if (!Number.isFinite(distance)) return nonFinite("Non-finite marker distance")
     if (
@@ -130,9 +155,10 @@ export function unconstrain(state: State, c: Constraint, costs: readonly Row[] =
     if (c.id === undefined) return yield* lostMarker()
     // Either side of a soft rule identifies its row. Prefer a basic side
     // to avoid a pivot. The two columns are opposites until one is basic.
+    const index = pair ? -1 : state.markers.findIndex((m) => m.id === c.id)
     const marker = pair
       ? state.basis.has(pair.below) ? pair.below : pair.above
-      : state.markers.get(c.id)
+      : state.markers[index]?.key
     if (marker === undefined) return yield* lostMarker()
     if (!state.basis.has(marker)) {
       const { id, row } = yield* markerExit(state, marker)
@@ -148,14 +174,13 @@ export function unconstrain(state: State, c: Constraint, costs: readonly Row[] =
       for (const row of state.basis.values()) row.drop(other)
       for (const cost of costs) cost.drop(other)
     }
-    state.dummies.delete(marker)
-    state.markers.delete(c.id)
+    if (index >= 0) state.markers.splice(index, 1)
     for (const name of Object.keys(c.coefficients)) {
-      const remaining = (state.references.get(name) ?? 0) - 1
-      if (remaining > 0) state.references.set(name, remaining)
-      else {
-        state.references.delete(name)
-        state.ids.delete(name)
+      const entry = state.ids.get(name)
+      if (!entry) return yield* lostMarker()
+      if (--state.references[entry.slot] === 0) {
+        state.vacant.push(entry.slot)
+        mutableIds(state).delete(name)
       }
     }
   })
@@ -164,8 +189,8 @@ export function unconstrain(state: State, c: Constraint, costs: readonly Row[] =
 export function build(cs: readonly Constraint[], maxPivots: number) {
   return Result.gen(function* () {
     const state: State = {
-      ids: new Map(), next: 0, references: new Map(),
-      markers: new Map(), dummies: new Set(),
+      ids: new Map(), next: 0, references: [], vacant: [],
+      markers: [], sharedIds: false,
       basis: new Map(), last: 0, maxPivots,
     }
     for (const c of cs) {
@@ -205,7 +230,7 @@ function secondaryOrder(state: State, variables: readonly string[], soft: readon
     const entries = Object.entries(rule.coefficients)
     if (entries.length === 1 && Math.abs(entries[0][1]) >= tolerance) names.add(entries[0][0])
   }
-  return [...names].sort().map((name) => variable(state, name))
+  return [...names].sort().map((name) => variable(state, name).id)
 }
 
 function scalesFor(markers: readonly Marker[]) {
@@ -231,7 +256,7 @@ function penalize(
   state: State, row: Row, p: Preference | SoftConstraint,
   relation: Constraint["relation"], costs: readonly Row[] = [],
 ): Marker {
-  const above = --state.last, below = --state.last
+  const above = restricted(state), below = restricted(state)
   row.append(above, -1)
   row.append(below, 1)
   // Use a free variable before introducing a nonzero error into the basis.
@@ -240,8 +265,32 @@ function penalize(
   return { above, below, level: level(p), weight: p.weight, relation }
 }
 
-export function optimize(state: State, stays: readonly Preference[], soft: readonly SoftConstraint[] = []) {
-  return Result.map(fit(state, stays, soft), (result) => result.values)
+export function optimize(
+  state: State, stays: readonly Preference[], soft: readonly SoftConstraint[], rules: readonly Rule[],
+) {
+  if (!stays.length && !soft.length)
+    return Result.flatMap(solution(state), (values) => checkSolution(values, rules))
+  return Result.gen(function* () {
+    const next = copy(state)
+    const { costs, secondary } = yield* fit(next, stays, soft)
+    if (preferRows(state, stays.length + soft.length)) {
+      yield* minimizeRows(next, costs, secondary)
+      return yield* checkSolution(yield* solution(next), rules)
+    }
+    const dual = transpose(next, costs, secondary, [], rules)
+    yield* primalOptimize(dual, state.maxPivots)
+    return yield* dual.read(dual.constants)
+  })
+}
+
+// For one-off solves, use the average row width as a crossover estimate.
+// Tiny requests also avoid the fixed cost of preparing a session reader.
+function preferRows(state: State, preferences: number) {
+  if (preferences <= 4) return true
+  if (!state.basis.size) return false
+  let terms = 0
+  for (const row of state.basis.values()) terms += row.ids.length
+  return preferences * state.basis.size <= terms
 }
 
 function fit(state: State, stays: readonly Preference[], soft: readonly SoftConstraint[]) {
@@ -255,8 +304,7 @@ function fit(state: State, stays: readonly Preference[], soft: readonly SoftCons
   })
   for (const index of ordered) {
     const p = stays[index]
-    state.references.set(p.variable, (state.references.get(p.variable) ?? 0) + 1)
-    const id = variable(state, p.variable)
+    const id = reference(state, p.variable)
     const row = new Row(-p.target)
     const basic = state.basis.get(id)
     if (basic) row.add(basic, 1)
@@ -274,32 +322,12 @@ function fit(state: State, stays: readonly Preference[], soft: readonly SoftCons
   const all = [...ordered.map((i) => markers[i]), ...penalties.map((p) => p.marker)]
   const scales = scalesFor(all)
   for (const m of all) price(state, costs[m.level], m, scales[m.level])
-  return Result.map(minimize(state, costs, secondary), (fit) => ({
-    ...fit, costs, secondary, markers, scales, variables, penalties,
-  }))
-}
-
-// Only zero-cost directions can improve a secondary objective. For each
-// column, its first nonzero coefficient in name order decides the sign.
-// Keep Bland's ordering among eligible columns without perturbing weights.
-function tieColumn(state: State, fixed: Set<number>, secondary: readonly number[]) {
-  let entering = 0
-  for (const key of secondary) {
-    const row = state.basis.get(key)
-    if (!row) continue
-    for (let i = 0; i < row.ids.length; i++) {
-      const id = row.ids[i], n = row.coefficients[i]
-      if (state.dummies.has(id) || fixed.has(id)) continue
-      if (n < -tolerance && id < entering) entering = id
-      fixed.add(id)
-    }
-  }
-  return entering
+  return Result.succeed({ costs, secondary, markers, scales, variables, penalties })
 }
 
 function solution(state: State): Result.Result<Solution, Unstable> {
   const values: Record<string, number> = {}
-  for (const [name, id] of state.ids) {
+  for (const [name, { id }] of state.ids) {
     const value = state.basis.get(id)?.value ?? 0
     if (!Number.isFinite(value)) return nonFinite("Non-finite solution")
     write(values, name, value)
@@ -315,32 +343,47 @@ function pivot(state: State, costs: readonly Row[], row: Row, leaving: number, e
   insert(state, row, entering, costs)
 }
 
-function minimize(
-  state: State,
-  costs: readonly Row[],
-  secondary: readonly number[] = [],
-  retained: readonly Row[] = [],
-): Result.Result<{ values: Solution; pivots: number }, Unstable> {
-  // Phase I pivots also substitute through any retained objective.
+// Phase I must leave the basis in row form for subsequent insertions.
+// Single suggestions with few preferences can use the same pivot loop.
+function minimizeRows(
+  state: State, costs: readonly Row[], secondary: readonly number[],
+  artificial?: number, retained: readonly Row[] = [],
+): Result.Result<void, Unstable> {
   const affected = retained.length ? [...costs, ...retained] : costs
-  // Bland's ordering on restricted ids prevents zero-step pivot cycles.
   for (let pivots = 0; ; pivots++) {
-    // Each column is a lexicographic reduced cost. Only its first nonzero
-    // entry can decide whether the direction improves the objective.
-    const fixed = new Set<number>()
     let entering = 0
+    // A symbol can only improve the first objective it occurs in.
+    const fixed = costs.length > 1 || secondary.length ? new Set<number>() : undefined
     for (const cost of costs) {
       if (!Number.isFinite(cost.value)) return nonFinite("Non-finite objective")
       for (let i = 0; i < cost.ids.length; i++) {
         const id = cost.ids[i], n = cost.coefficients[i]
         if (!Number.isFinite(n)) return nonFinite("Non-finite objective coefficient")
-        if (state.dummies.has(id) || fixed.has(id)) continue
+        if (isDummy(id) || fixed?.has(id)) continue
         if (n < -tolerance && id < entering) entering = id
-        fixed.add(id)
+        fixed?.add(id)
       }
     }
-    if (!entering && secondary.length) entering = tieColumn(state, fixed, secondary)
-    if (!entering) return Result.map(solution(state), (values) => ({ values, pivots }))
+    if (!entering && fixed) {
+      for (const key of secondary) {
+        const row = state.basis.get(key)
+        if (!row) continue
+        for (let i = 0; i < row.ids.length; i++) {
+          const id = row.ids[i]
+          if (isDummy(id) || fixed.has(id)) continue
+          if (row.coefficients[i] < -tolerance && id < entering) entering = id
+          fixed.add(id)
+        }
+      }
+    }
+    if (!entering) {
+      // Fresh suggestions check external values when reading the solution.
+      if (artificial !== undefined) {
+        for (const [id, row] of state.basis)
+          if (id >= 0 && !Number.isFinite(row.value)) return nonFinite("Non-finite solution")
+      }
+      return Result.succeed(undefined)
+    }
     if (pivots >= state.maxPivots) return limit()
     let leaving = 0,
       best = Infinity
@@ -359,24 +402,28 @@ function minimize(
     const row = state.basis.get(leaving)
     if (!leaving || !row)
       return Result.fail(new Unstable({ code: "Unbounded", reason: "Unbounded objective" }))
-    pivot(state, affected, row, leaving, entering)
+    if (leaving === artificial) {
+      // At zero the artificial variable can be retired immediately.
+      // It was basic throughout, so no other row refers to it.
+      state.basis.delete(artificial)
+      insert(state, row, entering, affected)
+    } else pivot(state, affected, row, leaving, entering)
   }
 }
 
 export function copy(state: State): State {
   const basis = new Map<number, Row>()
-  for (const [id, row] of state.basis)
-    basis.set(id, row.copy())
+  state.basis.forEach((row, id) => basis.set(id, new Row(row.value, row)))
   return fork(state, basis)
 }
 
 function fork(state: Metadata, basis: Map<number, Row>): State {
   return {
-    ids: new Map(state.ids),
+    ids: state.ids, sharedIds: true,
     next: state.next,
-    references: new Map(state.references),
-    markers: new Map(state.markers),
-    dummies: new Set(state.dummies),
+    references: state.references.slice(),
+    vacant: state.vacant.slice(),
+    markers: state.markers.slice(),
     last: state.last,
     maxPivots: state.maxPivots,
     basis,
@@ -440,12 +487,7 @@ function retain(
       const scales = scalesFor(all)
       for (const m of all) if (changed.has(m.level)) price(next, costs[m.level], m, scales[m.level])
       const secondary = secondaryOrder(next, edits.variables, penalties)
-      const result = yield* minimize(next, costs, secondary)
-      const values = yield* checkSolution(result.values, updated)
-      const { basis: _, ...metadata } = next
-      return retain(metadata, transpose(next, costs, secondary, markers, updated), {
-        ...edits, penalties, rules: updated, scales,
-      }, values, result.pivots)
+      return yield* startSession(next, costs, secondary, { ...edits, penalties, rules: updated, scales })
     }),
     update: (changes) => Result.gen(function* () {
       const constants = dual.constants.slice()
@@ -463,7 +505,7 @@ function retain(
         const { weight, level } = marker
         shift(dual, constants, index, delta, level, weight / scales[level])
       }
-      const result = yield* dualOptimize(state, dual, constants)
+      const result = yield* dualOptimize(state.maxPivots, dual, constants)
       const values = yield* result.dual.read(constants)
       return retain(state, result.dual, { ...edits, targets: updated }, values, result.pivots)
     }),
@@ -481,14 +523,21 @@ export function startEdit(
   return Result.gen(function* () {
     const next = copy(state)
     const result = yield* fit(next, stays, orderedSoft(rules))
-    const values = yield* checkSolution(result.values, rules)
     const edits = {
       penalties: result.penalties, variables: result.variables,
       markers: result.markers, targets: stays.map((p) => p.target), rules,
       scales: result.scales,
     }
-    const { basis: _, ...metadata } = next
-    const dual = transpose(next, result.costs, result.secondary, result.markers, rules)
-    return retain(metadata, dual, edits, values, result.pivots)
+    return yield* startSession(next, result.costs, result.secondary, edits)
+  })
+}
+
+function startSession(state: State, costs: readonly Row[], secondary: readonly number[], edits: Edits) {
+  return Result.gen(function* () {
+    const { basis: _, ...metadata } = state
+    const dual = transpose(state, costs, secondary, edits.markers, edits.rules)
+    const pivots = yield* primalOptimize(dual, state.maxPivots)
+    const values = yield* dual.read(dual.constants)
+    return retain(metadata, dual, edits, values, pivots)
   })
 }

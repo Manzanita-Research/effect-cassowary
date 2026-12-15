@@ -62,3 +62,28 @@ test("strength is a public schema and required is never a preference strength", 
   const suggested = Result.getOrThrow(compile([])).suggest(stays)
   assert.ok(Result.isFailure(suggested) && suggested.failure.code === "InvalidInput")
 })
+
+test("one-off and retained fits agree across preference counts, strengths and ties", () => {
+  const get = Result.getOrThrow
+  const base = get(compile([
+    { label: "span", coefficients: { x: 1, y: 1 }, relation: "=", rhs: 24 },
+    { label: "minimum", coefficients: { x: 1 }, relation: ">=", rhs: 2 },
+    { label: "maximum", coefficients: { x: 1 }, relation: "<=", rhs: 18 },
+  ]))
+  // Splitting the same strong cost into many equal parts leaves the
+  // objective unchanged. Medium picks the closest width to 12.
+  for (const count of [1, 2, 8, 32]) {
+    const fixed = [
+      ...Array.from({ length: count }, () => stay("x", 15, "strong", 1 / count)),
+      stay("x", 12, "medium"), stay("x", 2, "weak", 1e12),
+    ]
+    const at = (x: number) => stay("x", x, "strong")
+    let session = get(base.beginEdit({ variables: [at(3)], stays: fixed }))
+    for (const target of [4, 20, 13, 15, 0]) {
+      const x = Math.max(12, Math.min(15, target))
+      session = get(session.suggestValues({ x: target }))
+      assert.deepEqual(session.values, { x, y: 24 - x })
+      assert.deepEqual(get(base.suggest([at(target), ...fixed])), session.values)
+    }
+  }
+})

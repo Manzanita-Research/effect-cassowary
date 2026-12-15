@@ -30,14 +30,17 @@ export function checkSolution(values: Solution, rules: readonly Rule[]): Result.
 // External variables never enter or leave during a dual pivot. Resolve
 // names once per set of equations and check every residual in input order.
 export function reader(
-  ids: ReadonlyMap<string, number>, slots: ReadonlyMap<number, number>, rules: readonly Rule[],
+  ids: ReadonlyMap<string, { readonly id: number }>, slots: ReadonlyMap<number, number>, rules: readonly Rule[],
 ) {
   const names = Array.from(ids.keys())
-  const outputs = Array.from(ids.values(), (id) => slots.get(id) ?? -1)
+  // Clones inherit the same property layout. All keys, including
+  // "__proto__", start as own writable data properties.
+  const template = Object.fromEntries(names.map((name) => [name, 0]))
+  const outputs = Array.from(ids.values(), ({ id }) => slots.get(id) ?? -1)
   const terms: number[] = [], factors: number[] = [], ends: number[] = []
   for (const rule of rules) {
     for (const [name, n] of Object.entries(rule.coefficients)) {
-      const id = ids.get(name)
+      const id = ids.get(name)?.id
       const slot = id === undefined ? undefined : slots.get(id)
       if (slot === undefined) continue // Nonbasic variables are zero.
       terms.push(slot)
@@ -52,9 +55,9 @@ export function reader(
       const error = violation(rules[i], lhs)
       if (error) return Result.fail(error)
     }
-    const values: Record<string, number> = {}
+    const values = { ...template }
     for (let i = 0; i < names.length; i++)
-      write(values, names[i], outputs[i] < 0 ? 0 : constants[outputs[i]])
+      values[names[i]] = outputs[i] < 0 ? 0 : constants[outputs[i]]
     return Result.succeed(values)
   }
 }

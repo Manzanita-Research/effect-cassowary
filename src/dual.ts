@@ -1,13 +1,12 @@
 import { Result } from "effect"
-import { nonFinite, type Rule, tolerance, Unstable } from "./model.js"
+import { isDummy, nonFinite, type Rule, tolerance, Unstable } from "./model.js"
 import { Row } from "./row.js"
 import { reader } from "./solution.js"
 import type { State } from "./tableau.js"
 
-// In an edit session, targets change but the equations do not. Store the
-// optimized tableau by column: a target change adds a multiple of one
-// column to the constants. A pivot replaces just the columns occurring
-// in the leaving equation. Old sessions can keep sharing every other one.
+// Both primal and dual pivots replace just the columns occurring in the
+// leaving equation. An edit adds a multiple of one column to the constants.
+// Old sessions can keep sharing every untouched column.
 // Slots are appended in order at registration. Pivots merge two sorted
 // columns, preserving that order and omitting cancelled coefficients.
 class Column {
@@ -125,7 +124,7 @@ export function shift(
 }
 
 // Compare reduced costs in strength order, then by preferred variable name.
-function entering(dual: Dual, slot: number, dummies: ReadonlySet<number>) {
+function entering(dual: Dual, slot: number) {
   const touched: number[] = []
   let best = -1, bestRate = 1
   for (let j = 0; j < dual.columns.length; j++) {
@@ -135,7 +134,7 @@ function entering(dual: Dual, slot: number, dummies: ReadonlySet<number>) {
     if (rate === undefined) continue
     touched.push(j)
     if (!Number.isFinite(rate)) return nonFinite("Non-finite pivot coefficient")
-    if (id >= 0 || rate <= tolerance || dummies.has(id)) continue
+    if (id >= 0 || rate <= tolerance || isDummy(id)) continue
     let order = 0
     if (best >= 0) {
       for (const i of dual.priorities) {
@@ -181,7 +180,7 @@ function combine(source: Column, column: Column, pivot: number, scale: number) {
 
 // Isolate the entering variable in row s and substitute into every other
 // equation, including the objectives. The new basic variable reuses slot s.
-function pivot(dual: Dual, s: number, j: number, rate: number, touched: number[]) {
+function pivot(dual: Dual, s: number, j: number, rate: number, touched?: number[]) {
   const { basic, positions, markerIndex, columns, constants } = dual
   const column = columns[j]
   const leaving = basic[s]
@@ -200,7 +199,11 @@ function pivot(dual: Dual, s: number, j: number, rate: number, touched: number[]
     if (!Number.isFinite(coefficient)) return false
     if (Math.abs(coefficient) >= tolerance) replacement.append(slot, coefficient)
   }
-  for (const k of touched) {
+  // Dual ratio tests already located the affected columns. A primal
+  // pivot only inspected the entering column, so find the others here.
+  const count = touched ? touched.length : columns.length
+  for (let i = 0; i < count; i++) {
+    const k = touched ? touched[i] : i
     if (k === j) continue
     const source = columns[k]
     const n = source.get(s)
@@ -220,7 +223,7 @@ function pivot(dual: Dual, s: number, j: number, rate: number, touched: number[]
 }
 
 export function dualOptimize(
-  state: Pick<State, "maxPivots" | "dummies">, previous: Dual, constants: number[],
+  maxPivots: number, previous: Dual, constants: number[],
 ): Result.Result<{ dual: Dual; pivots: number }, Unstable> {
   const dual = { ...previous, constants }
   for (let pivots = 0; ; pivots++) {
@@ -233,9 +236,9 @@ export function dualOptimize(
       }
     }
     if (slot < 0) return Result.succeed({ dual, pivots })
-    if (pivots >= state.maxPivots)
+    if (pivots >= maxPivots)
       return Result.fail(new Unstable({ code: "PivotLimit", reason: "Pivot limit reached" }))
-    const entry = entering(dual, slot, state.dummies)
+    const entry = entering(dual, slot)
     if (Result.isFailure(entry)) return Result.fail(entry.failure)
     if (!pivots) {
       dual.basic = previous.basic.slice()
@@ -244,5 +247,78 @@ export function dualOptimize(
     }
     const { column, rate, touched } = entry.success
     if (!pivot(dual, slot, column, rate, touched)) return nonFinite("Non-finite pivot coefficient")
+  }
+}
+
+// Only directions with zero cost at every strength can break a tie.
+// The first affected variable in name order decides the sign.
+function tieColumn(dual: Dual, levels: number) {
+  let entering = 0, index = -1
+  for (let j = 0; j < dual.columns.length; j++) {
+    const column = dual.columns[j]
+    if (column.id >= entering || isDummy(column.id) || !column.slots.length) continue
+    if (column.slots[column.slots.length - 1] >= dual.basic.length) continue
+    for (let i = levels; i < dual.priorities.length; i++) {
+      const n = column.get(dual.priorities[i])
+      if (n === undefined) continue
+      if (n < -tolerance) {
+        entering = column.id
+        index = j
+      }
+      break
+    }
+  }
+  return index
+}
+
+// This initial fit owns the columns. Later edits share them and use
+// dualOptimize to restore feasibility after a target moves.
+export function primalOptimize(dual: Dual, maxPivots: number): Result.Result<number, Unstable> {
+  const { columns, basic, constants } = dual
+  const levels = constants.length - basic.length
+  for (let pivots = 0; ; pivots++) {
+    for (let i = basic.length; i < constants.length; i++)
+      if (!Number.isFinite(constants[i])) return nonFinite("Non-finite objective")
+    // The objective terms are a sorted suffix of each column. Check all
+    // for overflow, then use only the strongest to select a direction.
+    // As in the row solver, the lowest eligible symbol id wins.
+    let entering = 0, index = -1
+    for (let j = 0; j < columns.length; j++) {
+      const { id, slots, rates } = columns[j]
+      let i = slots.length
+      while (i > 0 && slots[i - 1] >= basic.length) {
+        if (!Number.isFinite(rates[--i])) return nonFinite("Non-finite objective coefficient")
+      }
+      if (i < slots.length && rates[i] < -tolerance && id < entering && !isDummy(id)) {
+        entering = id
+        index = j
+      }
+    }
+    if (!entering && levels < dual.priorities.length) index = tieColumn(dual, levels)
+    if (index < 0) {
+      for (let i = 0; i < basic.length; i++)
+        if (!Number.isFinite(constants[i])) return nonFinite("Non-finite solution")
+      return Result.succeed(pivots)
+    }
+    if (pivots >= maxPivots)
+      return Result.fail(new Unstable({ code: "PivotLimit", reason: "Pivot limit reached" }))
+    let slot = -1, rate = 0, best = Infinity
+    const { slots, rates } = columns[index]
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i], n = rates[i]
+      if (s >= basic.length || basic[s] >= 0) continue
+      if (!Number.isFinite(n)) return nonFinite("Non-finite pivot coefficient")
+      if (n >= -tolerance) continue
+      const distance = Math.max(0, constants[s]) / -n
+      if (!Number.isFinite(distance)) return nonFinite("Non-finite pivot distance")
+      if (distance < best - tolerance || (Math.abs(distance - best) <= tolerance && basic[s] < basic[slot])) {
+        best = distance
+        slot = s
+        rate = n
+      }
+    }
+    if (slot < 0)
+      return Result.fail(new Unstable({ code: "Unbounded", reason: "Unbounded objective" }))
+    if (!pivot(dual, slot, index, rate)) return nonFinite("Non-finite pivot coefficient")
   }
 }
