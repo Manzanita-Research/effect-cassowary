@@ -12,7 +12,9 @@ import {
 } from "./model.js"
 import { build, constrain, copy, optimize, type State } from "./tableau.js"
 
-export { Conflict, Constraint, Preference, Problem, type Rule, SoftConstraint, Solution, Unstable } from "./model.js"
+export {
+  Conflict, Constraint, Preference, Problem, type Rule, SoftConstraint, Solution, Strength, Unstable,
+} from "./model.js"
 
 type Change = Result.Result<System, Conflict | Unstable>
 export interface System extends Pipeable.Pipeable {
@@ -176,7 +178,7 @@ export const release: {
   (self: System, variable: string): Change
 } = Function.dual(2, (self: System, variable: string) => self.release(variable))
 
-/** Minimize weighted deviations from a fresh set of targets. */
+/** Minimize weighted deviations in strong, medium, then weak order. */
 export const suggest: {
   (stays: readonly Preference[]): (self: System) => Result.Result<Solution, Unstable>
   (self: System, stays: readonly Preference[]): Result.Result<Solution, Unstable>

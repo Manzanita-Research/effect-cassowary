@@ -10,16 +10,23 @@ export const Constraint = S.Struct({
 })
 export interface Constraint extends S.Schema.Type<typeof Constraint> {}
 
+/** In descending priority order. Required constraints always take precedence. */
+export const Strength = S.Literals(["strong", "medium", "weak"])
+export type Strength = typeof Strength.Type
+
 export const Preference = S.Struct({
   variable: S.String,
   target: S.Finite,
   weight: S.Finite.check(S.isGreaterThan(0)),
+  /** Defaults to weak. Weights trade off only within a strength. */
+  strength: S.optionalKey(Strength),
 })
 export interface Preference extends S.Schema.Type<typeof Preference> {}
 
 export const SoftConstraint = S.Struct({
   ...Constraint.fields,
   weight: Preference.fields.weight,
+  strength: Preference.fields.strength,
 })
 export interface SoftConstraint extends S.Schema.Type<typeof SoftConstraint> {}
 export type Rule = Constraint | SoftConstraint

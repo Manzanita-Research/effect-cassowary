@@ -38,9 +38,31 @@ const now = C.solveResult(layout)
 if (Result.isSuccess(now)) console.log(now.success) // { width: 18, gap: 6 }
 ```
 
-Each required rule compares a weighted sum of variables with `rhs` using `=`, `<=` or `>=`. The first rule above means `width + gap = 24`. Among feasible solutions, the solver minimizes the sum of `weight × |value − target|` across all stays. Weights are positive and share one priority level.
+Each required rule compares a weighted sum of variables with `rhs` using `=`, `<=` or `>=`. The first rule above means `width + gap = 24`. Both stays have the default strength of `"weak"`, so their weights alone decide the trade-off.
 
-Both `solve` and `solveResult` validate unknown input with the same strict decoder. Use `solve` to defer work until the Effect runs, or `solveResult` for an immediate synchronous result. `Problem`, `Constraint`, `Preference` and `Solution` each export an Effect Schema and its TypeScript type.
+Both `solve` and `solveResult` validate unknown input with the same strict decoder. Use `solve` to defer work until the Effect runs, or `solveResult` for an immediate synchronous result. `Problem`, `Constraint`, `Preference`, `Strength` and `Solution` each export an Effect Schema and its TypeScript type.
+
+## Strength and weight
+
+Required rules always hold. A stay's `strength` sets its priority. The solver minimizes the sum of `weight × |value − target|` for strong stays first, then medium, then weak. Each level can only choose among solutions tied at every stronger level. A positive `weight` sets the cost per unit of error within its level.
+
+Run this example in the repository after `npm ci` and `npm run build`. The v0.2.1 archive above supports weight-only stays.
+
+```sh
+node --input-type=module <<'JS'
+import { Result } from "effect"
+import { solveResult } from "@manzanita/effect-cassowary"
+
+const zeros = Array.from({ length: 101 }, () => ({ variable: "x", target: 0, weight: 1 }))
+function drag(strength) {
+  const target = { variable: "x", target: 100, weight: 100, strength }
+  return Result.getOrThrow(solveResult({ required: [], stays: [target, ...zeros] })).x
+}
+
+console.log(drag("weak"))   // 0, because 101 outweighs 100
+console.log(drag("strong")) // 100, regardless of the number of weak stays
+JS
+```
 
 ## Try edits without changing the original
 
@@ -111,7 +133,7 @@ const revisions = Result.gen(function* () {
 
 Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
 
-When weighted costs tie, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with preferences participate in this tie-break. It uses the same pivot budget as optimization.
+When weighted costs tie at all three strengths, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with preferences participate in this tie-break. All strengths and the tie-break share one pivot budget.
 
 ## Prefer a ratio or a bound
 
