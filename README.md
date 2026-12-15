@@ -38,9 +38,31 @@ const now = C.solveResult(layout)
 if (Result.isSuccess(now)) console.log(now.success) // { width: 18, gap: 6 }
 ```
 
-Each required rule compares a weighted sum of variables with `rhs` using `=`, `<=` or `>=`. The first rule above means `width + gap = 24`. Among feasible solutions, the solver minimizes the sum of `weight × |value − target|` across all stays. Weights are positive and share one priority level.
+Each required rule compares a weighted sum of variables with `rhs` using `=`, `<=` or `>=`. The first rule above means `width + gap = 24`. Both stays have the default strength of `"weak"`, so their weights alone decide the trade-off.
 
-Both `solve` and `solveResult` validate unknown input with the same strict decoder. Use `solve` to defer work until the Effect runs, or `solveResult` for an immediate synchronous result. `Problem`, `Constraint`, `Preference` and `Solution` each export an Effect Schema and its TypeScript type.
+Both `solve` and `solveResult` validate unknown input with the same strict decoder. Use `solve` to defer work until the Effect runs, or `solveResult` for an immediate synchronous result. `Problem`, `Constraint`, `Preference`, `Strength` and `Solution` each export an Effect Schema and its TypeScript type.
+
+## Strength and weight
+
+Required rules always hold. A stay's `strength` sets its priority. The solver minimizes the sum of `weight × |value − target|` for strong stays first, then medium, then weak. Each level can only choose among solutions tied at every stronger level. A positive `weight` sets the cost per unit of error within its level.
+
+Run this example in the repository after `npm ci` and `npm run build`. The v0.2.1 archive above supports weight-only stays.
+
+```sh
+node --input-type=module <<'JS'
+import { Result } from "effect"
+import { solveResult } from "@manzanita/effect-cassowary"
+
+const zeros = Array.from({ length: 101 }, () => ({ variable: "x", target: 0, weight: 1 }))
+function drag(strength) {
+  const target = { variable: "x", target: 100, weight: 100, strength }
+  return Result.getOrThrow(solveResult({ required: [], stays: [target, ...zeros] })).x
+}
+
+console.log(drag("weak"))   // 0, because 101 outweighs 100
+console.log(drag("strong")) // 100, regardless of the number of weak stays
+JS
+```
 
 ## Try edits without changing the original
 
@@ -67,6 +89,57 @@ if (Result.isSuccess(preview) && preview.success._tag === "Accepted") {
 ```
 
 `tryEdit` returns a `Result<EditOutcome, Unstable>`. Match on `_tag` or use `EditOutcome.$match`. An accepted edit includes the new system and fitted values. A rejected edit includes the original system and conflict labels. Numerical failures stay in the error channel.
+
+## Drag a variable across pointer events
+
+Run [the TypeScript example](examples/drag.ts) with `node examples/drag.ts` after building the repository. The v0.2.1 archive predates this API.
+
+Start with `system.beginEdit({ variables, stays })`. Each entry in `variables` is a `Preference` with an initial target, a positive weight and an optional strength (default `"weak"`). A registration can introduce a free variable. Optional `stays` are fixed preferences and can share names with the edit variables.
+
+Read `session.values` for the fitted solution. Pass one target to `session.suggestValues({ width: 19 })` or several to `session.suggestValues({ x: 12, y: 8 })`. Omitted variables keep their last requested target even if a bound prevented the solver from reaching it.
+
+Each update reuses the optimized tableau and returns a new session on success. Keep that session for the next pointer event or branch from any earlier one. With the layout above, the width stops at 18 and follows the pointer back to 16.
+
+```ts
+const drag = C.compile(layout.required).pipe(
+  Result.flatMap(C.beginEdit({
+    variables: [{ variable: "width", target: 14, strength: "strong", weight: 1 }],
+  })),
+  Result.flatMap(C.suggestValues({ width: 19 })),
+  Result.flatMap(C.suggestValues({ width: 16 })),
+)
+if (Result.isSuccess(drag)) console.log(drag.success.values) // { width: 16, gap: 8 }
+```
+
+Both operations return `Result<EditSession, Unstable>`. Duplicate registrations, updates to unregistered names and invalid numbers fail with `InvalidInput`. A failed batch leaves every target unchanged, including on numerical errors or pivot exhaustion. Retry from the last successful session.
+
+Call `session.endEdit()` to release the edit variables and fixed preferences. The returned system keeps the named rules and pins. Use `system.release(name)` to remove a hard pin separately.
+
+### Fixed preferences and stays that follow a drag
+
+Use `stays` for a fixed preference such as a column's preferred width. Use `trackingStays` to keep a point where the last successful edit left it. Both take the same `Preference` entries. Seed each tracking stay with its current position. After the initial fit and every successful update, its target becomes the solved position, even when a bound clips the pointer movement.
+
+Suppose two points start at 10 and 30 and must stay at least 10 units apart. Dragging the left point to 50 pushes the right point to 60. When you drag back to 15, a fixed preference for 30 pulls the right point back to 30. A tracking stay keeps it at 60.
+
+```ts
+const positions = Result.gen(function* () {
+  const points = yield* C.compile([
+    { label: "minimum gap", coefficients: { right: 1, left: -1 }, relation: ">=", rhs: 10 },
+  ])
+  const current = { left: 10, right: 30 }
+  const pointer = { variable: "left", target: current.left, strength: "strong", weight: 1 } as const
+  const start = yield* points.beginEdit({
+    variables: [pointer],
+    trackingStays: Object.entries(current).map(([variable, target]) => ({ variable, target, weight: 1 })),
+  })
+  const pushed = yield* start.suggestValues({ left: 50 })
+  const back = yield* pushed.suggestValues({ left: 15 })
+  const next = yield* back.endEdit().beginEdit({ variables: [{ ...pointer, target: 5 }] })
+  return [back.values, next.values] // [{ left: 15, right: 60 }, { left: 5, right: 60 }]
+})
+```
+
+Keep the system returned by `endEdit()` to inherit tracking stays on the next drag. Pass `trackingStays: []` to clear them or supply a new list to replace them. Earlier snapshots keep their own positions. One-shot `suggest` and `tryEdit` still use only the preferences you pass in.
 
 ## Compose hard constraints
 
@@ -111,7 +184,33 @@ const revisions = Result.gen(function* () {
 
 Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
 
-When weighted costs tie, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with preferences participate in this tie-break. It uses the same pivot budget as optimization.
+When weighted costs tie at all three strengths, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with stays or single-variable soft equations participate in this tie-break. All strengths and the tie-break share one pivot budget.
+
+## Prefer a ratio or a bound
+
+Using the repository build and imports from the first example, give two columns 30 units and aim for a 2∶1 split. The gap has room for at most 6 units, so it falls 2 short of the preferred minimum.
+
+```ts
+const columns = {
+  required: [
+    { label: "span", coefficients: { left: 1, right: 1 }, relation: "=", rhs: 30 },
+    { label: "space", coefficients: { gap: 1 }, relation: "<=", rhs: 6 },
+  ],
+  soft: [
+    { id: "ratio", label: "double", coefficients: { left: 1, right: -2 },
+      relation: "=", rhs: 0, weight: 2, strength: "strong" },
+    { id: "gap", label: "breathing room", coefficients: { gap: 1 },
+      relation: ">=", rhs: 8, weight: 1 },
+  ],
+  stays: [],
+} satisfies C.Problem
+
+console.log(Result.getOrThrow(C.solveResult(columns))) // { left: 20, right: 10, gap: 6 }
+```
+
+Each `SoftConstraint` has a positive finite `weight` and an optional `strength` that defaults to `"weak"`. It competes with stays at the same strength. An equation costs its weight times the absolute difference between the two sides. A bound costs only the weighted excess above a maximum or shortfall below a minimum. Only required rules can conflict.
+
+For snapshots, use `C.compile([...columns.required, ...columns.soft])`. A rule with a weight is soft. The same `add`, `tryEdit`, `replace` and `remove` operations work for both kinds of rules. IDs must be unique across both lists. Each `suggest` keeps the snapshot’s soft rules and supplies fresh stays.
 
 ## Validation and failures
 
