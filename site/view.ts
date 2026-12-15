@@ -1,7 +1,7 @@
 import type { Html } from "effect/ui/html"
 import { diagram, format } from "./diagram.ts"
 import { M, type Model, type Msg } from "./playground.ts"
-import { Example, examples, source } from "./examples.ts"
+import { Example, examples, replayNote, source } from "./examples.ts"
 
 type H = Html.H<Msg>
 const repo = "https://github.com/Manzanita-Research/effect-cassowary"
@@ -43,7 +43,7 @@ function header(h: H, version: string) {
         h.a
           .class("version")
           .attr("href", repo + "/releases/tag/v" + version)
-          .children("v" + version),
+          .children("Release v" + version),
       ),
       h.nav.children(
         h.a.attr("href", repo + "#fit-a-shape-into-a-fixed-span").children("Docs", icon(h, "arrow")),
@@ -108,8 +108,8 @@ function inspector(h: H, m: Model) {
   )
 }
 
-function code(h: H, m: Model) {
-  const text = source(m.frame.problem)
+function code(h: H, m: Model, version: string) {
+  const text = source(m.frame.problem, version)
   return h.section
     .class("code")
     .children(
@@ -177,7 +177,7 @@ export function view(h: H, m: Model, version: string) {
             .class("stage")
             .attrs({ "aria-label": examples[example].name + " example" })
             .children(
-              m.code ? code(h, m) : diagram(h, m),
+              m.code ? code(h, m, version) : diagram(h, m),
               h.div
                 .class("hint", !!m.error && "error")
                 .attr("role", "status")
@@ -186,7 +186,7 @@ export function view(h: H, m: Model, version: string) {
                     icon(h, m.code ? "code" : "pointer"),
                     h.span(
                       m.code
-                        ? "This code reproduces the current solution."
+                        ? replayNote(version) ?? "This code reproduces the current solution."
                         : example === "quad" && !m.frame.rules.includes("Connect midpoints")
                           ? "Try horizontal and vertical edges together to make a rectangle."
                           : examples[example].hint,
@@ -219,7 +219,7 @@ export function view(h: H, m: Model, version: string) {
           .children("Manzanita Research", icon(h, "arrow")),
         h.div(
           h.a.attr("href", "/NOTICE.txt").children("Licenses"),
-          h.a.attr("href", repo + "/releases/latest").children("Get the package", icon(h, "arrow")),
+          h.a.attr("href", repo + "/releases/latest").children("Latest release", icon(h, "arrow")),
         ),
       ),
     ),

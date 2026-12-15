@@ -89,7 +89,7 @@ story("reversing a divider leaves the displaced column in place through release 
   replay(released)
 
   // Execute the actual View code snippet, including its imports and priority levels.
-  const code = source(released.problem)
+  const code = source(released.problem, "0.2.1")
   assert.match(code, /variable: "Awidth", target: 200, strength: "strong", weight: 1/)
   assert.match(code, /variable: "Bwidth", target: 240, strength: "weak", weight: 1/)
   assert.match(code, /variable: "Cwidth", target: 80, strength: "weak", weight: 2/)
@@ -182,7 +182,7 @@ story("equal gaps, centering and the minimum distance can apply together", (s) =
 })
 
 story("a denied copy keeps the code available and the next edit clears the fallback", (s) => {
-  const text = source(s.model.frame.problem)
+  const text = source(s.model.frame.problem, "1.2.3")
   s.send(M.Code())
     .send(M.Copy({ text }))
     .expectExact(copyCode.make({ text }))

@@ -177,7 +177,19 @@ export function initial(example: Example): Frame {
   return Result.getOrThrow(refresh({ example, locks: [], rules: defaults, values: start }))
 }
 
-export function source(problem: C.Problem) {
+export function replayNote(version: string) {
+  if (version === "0.2.1") return "v0.2.1 lacks strength support. Run this example from the main branch."
+}
+
+export function source(problem: C.Problem, version: string) {
+  const note = replayNote(version)
+  const instructions = note ? [
+    "// " + note,
+    "// Clone https://github.com/Manzanita-Research/effect-cassowary",
+    "// Save as replay.ts in the repository root and run with Node 24 or 26",
+    "// npm ci && npm run build && node replay.ts",
+    "",
+  ] : []
   const rows = problem.required.map(({ label, coefficients, relation, rhs }) => {
     const terms = Object.entries(coefficients)
       .map(([key, n]) => key + ": " + n)
@@ -189,6 +201,7 @@ export function source(problem: C.Problem) {
       `    { variable: "${variable}", target: ${target}, strength: "${strength}", weight: ${weight} },`,
   )
   return [
+    ...instructions,
     'import { Result } from "effect"',
     'import { solveResult, type Constraint } from "@manzanita/effect-cassowary"',
     "",
