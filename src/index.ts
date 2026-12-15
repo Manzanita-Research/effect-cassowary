@@ -105,7 +105,8 @@ function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly 
       return system.remove("pin:" + variable)
     },
     beginEdit(options) {
-      return createSession(system, state, rules, options)
+      return createSession(state, rules, options, trackingStays, (next) =>
+        next.length || trackingStays.length ? snapshot(state, rules, next) : system)
     },
     suggest(stays) {
       if (!validStays(stays)) return invalid("Invalid preferences")
