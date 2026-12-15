@@ -12,7 +12,8 @@ import {
   type Solution,
   Unstable,
 } from "./model.js"
-import { build, checkSolution, constrain, copy, optimize, orderedSoft, type State, unconstrain } from "./tableau.js"
+import { checkSolution } from "./solution.js"
+import { build, constrain, copy, optimize, orderedSoft, type State, unconstrain } from "./tableau.js"
 
 export { beginEdit, EditOptions, type EditSession, endEdit, suggestValues } from "./edit.js"
 export {
@@ -31,15 +32,26 @@ export interface System extends Pipeable.Pipeable {
   readonly beginEdit: (options: EditOptions) => Result.Result<EditSession, Unstable>
 }
 
-// Delete one row at a time, even if the same object occurs more than once.
+// Grow runs of dispensable rules. If removing a whole run still leaves
+// a conflict, deleting any prefix of it would also leave a conflict.
+// Split inconclusive probes until a single rule can be decided.
 function conflict(required: readonly Constraint[], maxPivots: number) {
   return Result.gen(function* () {
     let subset = required
-    for (let i = 0; i < subset.length;) {
-      const without = subset.filter((_, index) => index !== i)
-      const reduced = yield* build(without, maxPivots)
-      if (Option.isNone(reduced)) subset = without
-      else i++
+    for (let i = 0, count = 1; i < subset.length;) {
+      const size = Math.min(count, subset.length - i)
+      const without = subset.toSpliced(i, size)
+      const reduced = build(without, maxPivots)
+      if (Result.isSuccess(reduced) && Option.isNone(reduced.success)) {
+        subset = without
+        count = size * 2
+      } else if (size > 1) {
+        count = Math.floor(size / 2)
+      } else {
+        if (Result.isFailure(reduced)) return yield* Result.fail(reduced.failure)
+        i++
+        count = 1
+      }
     }
     return yield* Result.fail(
       new Conflict({
@@ -62,8 +74,9 @@ const validStays = Schema.is(Problem.fields.stays)
 // A consistent free-variable order also makes solutions without stays
 // independent of the order in which coefficient keys were inserted.
 function own(c: Rule): Rule {
-  const keys = Object.keys(c.coefficients).sort().reverse()
-  return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
+  const keys = Object.keys(c.coefficients)
+  if (keys.length === 1) return { ...c, coefficients: { [keys[0]]: c.coefficients[keys[0]] } }
+  return { ...c, coefficients: Object.fromEntries(keys.sort().reverse().map((k) => [k, c.coefficients[k]])) }
 }
 
 function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly Preference[] = []): Snapshot {

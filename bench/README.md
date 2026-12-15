@@ -69,6 +69,9 @@ A failed check stops the run.
 - **compile** starts with prepared native constraints and builds a feasible
   required system. Translation, variable construction and solution reads are
   outside this timer.
+- **setup** starts with a compiled system and prepares the first solution
+  at width 12. It includes registering the edit variable and fixed stays in
+  the current build and Kiwi. The two releases use a fresh suggestion.
 - **inside** and **crossing** time individual pointer updates including a
   solution record for every variable. Registration, the initial solve and
   preparation of all eight native inputs precede each trace. The preflight
