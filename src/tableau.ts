@@ -3,7 +3,8 @@ import { type Constraint, type Preference, type Solution, Strength, Unstable } f
 
 const tolerance = 1e-9
 // Only a solve owns mutable rows. Zero and positive ids denote unconstrained
-// external variables. Negative ids denote non-negative slacks or errors.
+// external variables. Negative ids denote restricted variables, including
+// dummy markers fixed at zero for required equations.
 type Row = { value: number; terms: Map<number, number> }
 function term(row: Row, id: number, coefficient: number) {
   const value = (row.terms.get(id) ?? 0) + coefficient
@@ -28,12 +29,16 @@ function isolate(row: Row, key: number) {
 }
 export type State = {
   ids: Map<string, number>
+  next: number
+  references: Map<string, number>
+  markers: Map<string, number>
+  dummies: Set<number>
   basis: Map<number, Row>
   last: number
   readonly maxPivots: number
 }
 function variable(state: State, name: string) {
-  const id = state.ids.get(name) ?? state.ids.size
+  const id = state.ids.get(name) ?? state.next++
   state.ids.set(name, id)
   return id
 }
@@ -51,25 +56,34 @@ export function constrain(state: State, c: Constraint): Result.Result<boolean, U
   // Form 0 = lhs - rhs (+ slack for <=, - slack for >=).
   const row: Row = { value: -c.rhs, terms: new Map() }
   for (const [name, n] of Object.entries(c.coefficients)) {
+    state.references.set(name, (state.references.get(name) ?? 0) + 1)
     const id = variable(state, name),
       basic = state.basis.get(id)
     if (basic) add(row, basic, n)
     else term(row, id, n)
   }
   if (!Number.isFinite(row.value)) return nonFinite("Non-finite constraint")
-  if (c.relation !== "=") term(row, --state.last, c.relation === "<=" ? 1 : -1)
+  const marker = --state.last
+  if (c.id !== undefined) state.markers.set(c.id, marker)
+  if (c.relation === "=") state.dummies.add(marker)
+  term(row, marker, c.relation === ">=" ? -1 : 1)
   for (const id of row.terms.keys())
     if (id >= 0) {
       insert(state, row, id)
       return Number.isFinite(row.value) ? Result.succeed(true) : nonFinite("Non-finite solution")
     }
   if (Math.abs(row.value) < tolerance) row.value = 0
-  const slack = row.terms.get(state.last)
-  if (c.relation !== "=" && slack !== undefined && slack * row.value <= 0) {
-    insert(state, row, state.last)
+  // Keep even a dependent equation. If an earlier equation is removed,
+  // its marker can pivot through this zero-valued dummy row.
+  if (c.relation === "=" && [...row.terms.keys()].every((id) => state.dummies.has(id))) {
+    if (row.value !== 0) return Result.succeed(false)
+    insert(state, row, marker)
     return Result.succeed(true)
   }
-  if (!row.terms.size) return Result.succeed(row.value === 0)
+  if (c.relation !== "=" && (c.relation === "<=" ? row.value <= 0 : row.value >= 0)) {
+    insert(state, row, marker)
+    return Result.succeed(true)
+  }
   // Phase I. A restricted pivot can drive *other* slacks below zero.
   // Introduce a temporary basic and minimize it with the usual ratio test.
   const artificial = --state.last
@@ -81,19 +95,73 @@ export function constrain(state: State, c: Constraint): Result.Result<boolean, U
     const redundant = state.basis.get(artificial)
     state.basis.delete(artificial)
     if (redundant) {
-      const next = redundant.terms.keys().next()
-      if (!next.done) {
+      const next = [...redundant.terms.keys()].find((id) => !state.dummies.has(id))
+      if (next !== undefined) {
         redundant.value = 0
-        insert(state, redundant, next.value)
+        insert(state, redundant, next)
       }
     }
     for (const basic of state.basis.values()) basic.terms.delete(artificial)
     return true
   })
 }
+// Cassowary §2.6. A dependent equation fixes the marker at zero. Otherwise
+// increase the marker to the nearest bound, or decrease it if all rates
+// are positive. Only fall back to an external row for an unbounded column.
+function markerExit(state: State, marker: number) {
+  let best: { id: number; row: Row; rank: number; distance: number } | undefined
+  for (const [id, row] of state.basis) {
+    const rate = row.terms.get(marker)
+    if (rate === undefined) continue
+    if (!Number.isFinite(rate)) return nonFinite("Non-finite marker coefficient")
+    const rank = state.dummies.has(id) ? 0 : id >= 0 ? 3 : rate < 0 ? 1 : 2
+    const distance = id >= 0 ? 0 : Math.max(0, row.value) / Math.abs(rate)
+    if (!Number.isFinite(distance)) return nonFinite("Non-finite marker distance")
+    if (!best || rank < best.rank || (rank === best.rank &&
+      (distance < best.distance || (distance === best.distance && id < best.id)))) {
+      best = { id, row, rank, distance }
+    }
+  }
+  return best ? Result.succeed(best) : lostMarker()
+}
+
+const lostMarker = () => Result.fail(new Unstable({ code: "PrecisionLoss", reason: "Lost constraint marker" }))
+
+export function unconstrain(state: State, c: Constraint) {
+  return Result.gen(function* () {
+    const marker = c.id === undefined ? undefined : state.markers.get(c.id)
+    if (marker === undefined || c.id === undefined) return yield* lostMarker()
+    if (!state.basis.has(marker)) {
+      const { id, row } = yield* markerExit(state, marker)
+      if (!state.maxPivots) return yield* pivotLimitReached()
+      state.basis.delete(id)
+      term(row, id, -1)
+      insert(state, row, marker)
+      for (const basic of state.basis.values()) {
+        if (!Number.isFinite(basic.value)) return yield* nonFinite("Non-finite deletion")
+      }
+    }
+    state.basis.delete(marker)
+    state.dummies.delete(marker)
+    state.markers.delete(c.id)
+    for (const name of Object.keys(c.coefficients)) {
+      const remaining = (state.references.get(name) ?? 0) - 1
+      if (remaining > 0) state.references.set(name, remaining)
+      else {
+        state.references.delete(name)
+        state.ids.delete(name)
+      }
+    }
+  })
+}
+
 export function build(cs: readonly Constraint[], maxPivots: number) {
   return Result.gen(function* () {
-    const state: State = { ids: new Map(), basis: new Map(), last: 0, maxPivots }
+    const state: State = {
+      ids: new Map(), next: 0, references: new Map(),
+      markers: new Map(), dummies: new Set(),
+      basis: new Map(), last: 0, maxPivots,
+    }
     for (const c of cs) {
       if (!(yield* constrain(state, c))) return Option.none<State>()
     }
@@ -136,6 +204,7 @@ export function optimize(state: State, stays: readonly Preference[]) {
   return minimize(state, costs, names.map((name) => variable(state, name)))
 }
 const nonFinite = (reason: string) => Result.fail(new Unstable({ code: "NonFinite", reason }))
+const pivotLimitReached = () => Result.fail(new Unstable({ code: "PivotLimit", reason: "Pivot limit reached" }))
 
 // Only zero-cost directions can improve a secondary objective. For each
 // column, its first nonzero coefficient in name order decides the sign.
@@ -163,7 +232,7 @@ function minimize(
   for (let pivots = 0; ; pivots++) {
     // Each column is a lexicographic reduced cost. Only its first nonzero
     // entry can decide whether the direction improves the objective.
-    const fixed = new Set<number>()
+    const fixed = new Set(state.dummies)
     let entering = 0
     for (const cost of costs) {
       if (!Number.isFinite(cost.value)) return nonFinite("Non-finite objective")
@@ -182,8 +251,7 @@ function minimize(
       if (Object.values(values).every(Number.isFinite)) return Result.succeed(values)
       return nonFinite("Non-finite solution")
     }
-    if (pivots >= state.maxPivots)
-      return Result.fail(new Unstable({ code: "PivotLimit", reason: "Pivot limit reached" }))
+    if (pivots >= state.maxPivots) return pivotLimitReached()
     let leaving = 0,
       best = Infinity
     for (const [id, row] of state.basis) {
@@ -209,6 +277,10 @@ function minimize(
 export function copy(state: State): State {
   return {
     ids: new Map(state.ids),
+    next: state.next,
+    references: new Map(state.references),
+    markers: new Map(state.markers),
+    dummies: new Set(state.dummies),
     last: state.last,
     maxPivots: state.maxPivots,
     basis: new Map(

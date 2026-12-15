@@ -8,7 +8,7 @@ import {
   type Solution,
   Unstable,
 } from "./model.js"
-import { build, constrain, copy, optimize, type State } from "./tableau.js"
+import { build, constrain, copy, optimize, type State, unconstrain } from "./tableau.js"
 
 export { Conflict, Constraint, Preference, Problem, Solution, Strength, Unstable } from "./model.js"
 
@@ -53,12 +53,24 @@ function own(c: Constraint): Constraint {
 }
 
 function snapshot(state: State, required: readonly Constraint[]): System {
-  const has = (id: string) => typeof id === "string" && required.some((c) => c.id === id)
+  function revise(id: string, input?: Constraint): Change {
+    const index = typeof id === "string" ? required.findIndex((c) => c.id === id) : -1
+    if (index < 0) return invalid("Unknown constraint ID " + id)
+    return Result.gen(function* () {
+      const next = copy(state)
+      yield* unconstrain(next, required[index])
+      if (input === undefined) return snapshot(next, required.toSpliced(index, 1))
+      const replacement = { ...own(input), id }
+      const rules = required.with(index, replacement)
+      if (!(yield* constrain(next, replacement))) return yield* conflict(rules, state.maxPivots)
+      return snapshot(next, rules)
+    })
+  }
   const system: System = {
     pipe: Pipeable.Prototype.pipe,
     add(input) {
       if (!validRule(input)) return invalid("Invalid constraint")
-      if (input.id !== undefined && has(input.id)) return invalid("Duplicate constraint ID " + input.id)
+      if (input.id !== undefined && state.markers.has(input.id)) return invalid("Duplicate constraint ID " + input.id)
       const c = own(input)
       return Result.gen(function* () {
         const next = copy(state)
@@ -68,14 +80,11 @@ function snapshot(state: State, required: readonly Constraint[]): System {
       })
     },
     remove(id) {
-      if (!has(id)) return invalid("Unknown constraint ID " + id)
-      return compileAtBudget(required.filter((c) => c.id !== id), state.maxPivots)
+      return revise(id)
     },
     replace(id, input) {
-      if (!has(id)) return invalid("Unknown constraint ID " + id)
       if (!validRule(input)) return invalid("Invalid constraint")
-      const next = { ...own(input), id }
-      return compileAtBudget(required.map((c) => (c.id === id ? next : c)), state.maxPivots)
+      return revise(id, input)
     },
     pin(variable, value) {
       return system.add({
