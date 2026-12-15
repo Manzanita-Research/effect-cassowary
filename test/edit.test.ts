@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { Result } from "effect"
+import { Result, Schema } from "effect"
 import * as C from "@manzanita/effect-cassowary"
 
 const required = [
@@ -79,11 +79,43 @@ test("releasing a session preserves pins, named rules and older sessions", () =>
   assert.equal(get(drag.suggestValues({ width: 19 })).values.width, 12)
 })
 
-test("invalid registrations and batches leave the last successful targets available for retry", () => {
+test("named soft rules and repeated fixed stays survive changes to an editable target", () => {
+  const base = get(C.compile([...required, {
+    id: "space", label: "leave room", coefficients: { gap: 1 },
+    relation: ">=", rhs: 8, strength: "strong", weight: 2,
+  }]))
+  const drag = get(base.beginEdit(options))
+  const edge = get(drag.suggestValues({ width: 19 }))
+  assert.deepEqual(edge.values, { width: 16, gap: 8 })
+  const free = get(edge.endEdit().remove("space"))
+  assert.equal(get(get(free.beginEdit(options)).suggestValues({ width: 19 })).values.width, 18)
+  assert.equal(get(edge.suggestValues({ width: 13 })).values.width, 13)
+
+  // Three equal weights select the median of the requested and two fixed widths.
+  const fixed = [{ ...width, target: 10 }, { ...width, target: 15 }]
+  const start = get(free.beginEdit({ ...options, stays: fixed }))
+  fixed[1].target = 17
+  assert.equal(get(start.suggestValues({ width: 16 })).values.width, 15)
+  assert.equal(get(start.suggestValues({ width: 8 })).values.width, 10)
+})
+
+test("edit registration validates both groups of preferences", () => {
   const base = get(C.compile(required))
-  for (const variables of [[width, { ...width, target: 15 }], [{ ...width, weight: 0 }]]) {
-    failure(base.beginEdit({ variables }), "InvalidInput")
+  for (const input of [
+    { variables: [width, { ...width, target: 15 }] },
+    { variables: [{ ...width, weight: 0 }] },
+    { variables: [{ ...width, target: NaN }] },
+    { ...options, stays: [{ ...width, weight: Infinity }] },
+  ]) {
+    assert.equal(Schema.is(C.EditOptions)(input), false)
+    failure(base.beginEdit(input), "InvalidInput")
   }
+  // @ts-expect-error a hard requirement is not an edit strength
+  failure(base.beginEdit({ variables: [{ ...width, strength: "required" }] }), "InvalidInput")
+})
+
+test("invalid batches leave the last successful targets available for retry", () => {
+  const base = get(C.compile(required))
   const start = get(base.beginEdit({
     variables: [width, { variable: "y", target: 1, weight: 1 }],
     stays: [{ variable: "gap", target: 8, weight: 1 }],
@@ -92,6 +124,8 @@ test("invalid registrations and batches leave the last successful targets availa
   failure(good.suggestValues({ width: 17, gap: 7 }), "InvalidInput")
   failure(good.suggestValues({ width: 17, y: Infinity }), "InvalidInput")
   failure(good.suggestValues({ toString: 1 }), "InvalidInput")
+  // @ts-expect-error an untyped caller might pass null instead of a target record
+  failure(good.suggestValues(null), "InvalidInput")
   assert.deepEqual(get(good.suggestValues({ y: 3 })).values, { width: 15, gap: 9, y: 3 })
   assert.deepEqual(good.values, { width: 15, gap: 9, y: 2 })
 })
@@ -100,6 +134,7 @@ test("a failed dual pivot consumes no part of a batch", () => {
   const base = get(C.compile([
     { label: "floor", coefficients: { x: 1 }, relation: ">=", rhs: 0 },
   ], { maxPivots: 0 }))
+  failure(base.beginEdit({ variables: [{ variable: "x", target: 1, weight: 1 }] }), "PivotLimit")
   const start = get(base.beginEdit({ variables: [
     { variable: "x", target: -1, weight: 1 },
     { variable: "y", target: 2, weight: 1 },

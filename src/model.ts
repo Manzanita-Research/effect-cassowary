@@ -1,4 +1,4 @@
-import { Effect, Schema as S } from "effect"
+import { Effect, Result, Schema as S } from "effect"
 
 // A relation compares the scalar product of the coefficients and the solution to rhs.
 export const Constraint = S.Struct({
@@ -77,3 +77,5 @@ export class Unstable extends S.TaggedError<Unstable>()("Unstable", {
     return this.reason
   }
 }
+
+export const invalid = (reason: string) => Result.fail(new Unstable({ code: "InvalidInput", reason }))
