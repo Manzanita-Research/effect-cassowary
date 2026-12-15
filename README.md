@@ -6,10 +6,10 @@ Solve linear constraints in TypeScript with [Effect](https://effect.website). Se
 
 ## Install
 
-The [v0.2.0 release](https://github.com/Manzanita-Research/effect-cassowary/releases/tag/v0.2.0) includes an ESM package with TypeScript declarations. Effect is its only peer dependency.
+The [v0.2.1 release](https://github.com/Manzanita-Research/effect-cassowary/releases/tag/v0.2.1) includes an ESM package with TypeScript declarations. Effect is its only peer dependency.
 
 ```sh
-npm install 'effect@^4.2.1' https://github.com/Manzanita-Research/effect-cassowary/releases/download/v0.2.0/manzanita-effect-cassowary-0.2.0.tgz
+npm install 'effect@^4.2.1' https://github.com/Manzanita-Research/effect-cassowary/releases/download/v0.2.1/manzanita-effect-cassowary-0.2.1.tgz
 ```
 
 ## Fit a shape into a fixed span
@@ -85,17 +85,45 @@ const same = Result.gen(function* () {
 })
 ```
 
-Both forms produce the same solution. The v0.1 methods `system.add(rule)` and `system.suggest(stays)` still work. Keep an earlier system to undo an addition. To change or remove an arbitrary rule, compile the revised list. Treat input constraints as immutable.
+Both forms produce the same solution. The v0.1 methods `system.add(rule)` and `system.suggest(stays)` still work. Each snapshot owns its rows and coefficients. Keep an earlier snapshot to undo an edit.
+
+## Revise named rules
+
+Give a constraint a unique, nonempty `id` to edit it later. Labels can repeat. This example increases the minimum gap, pins the width and explores the result of releasing it.
+
+```ts
+const revisions = Result.gen(function* () {
+  const [span, minimum] = layout.required
+  const base = yield* C.compile([span, { ...minimum, id: "gap" }])
+  const wider = yield* base.pipe(C.replace("gap", { ...minimum, rhs: 8 }))
+  const fixed = yield* C.pin(wider, "width", 12)
+  const free = yield* fixed.release("width")
+  const relaxed = yield* C.remove(free, "gap")
+  return [
+    yield* fixed.suggest(layout.stays),   // { width: 12, gap: 12 }
+    yield* free.suggest(layout.stays),    // { width: 16, gap: 8 }
+    yield* relaxed.suggest(layout.stays), // { width: 21, gap: 3 }
+  ]
+})
+```
+
+`remove`, `replace`, `pin` and `release` work as methods, direct calls and pipeline steps. Replacement preserves the addressed ID and row position. Removal and replacement rebuild the basis with the original pivot budget. Reserve IDs starting with `pin:` for pins. A pin adds a hard equality named `pin:<variable>`. Release removes that ID.
+
+Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
+
+When weighted costs tie, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with preferences participate in this tie-break. It uses the same pivot budget as optimization.
 
 ## Validation and failures
 
 | Failure | Meaning |
 | --- | --- |
 | `SchemaError` | Invalid input to `solve` or `solveResult`, including non-finite numbers, extra fields or non-positive weights. An invalid pivot budget also fails validation in `compile`. |
-| `Conflict` | Required rules are infeasible. Dropping any one rule from the reported subset makes that subset feasible. Use distinct labels to tell rules apart. |
+| `Conflict` | Required rules are infeasible. Dropping any one rule from the reported subset makes that subset feasible. Use distinct IDs to tell rules apart. |
 | `Unstable` | The solver could not establish a reliable result. Branch on `code` and use `reason` for display. |
 
 The solver reports `NonFinite` for arithmetic overflow or a non-finite result, `PrecisionLoss` for a violated residual tolerance, `Unbounded` when the objective can improve but no row can leave the basis, and `PivotLimit` when another pivot would exceed the budget. Legacy errors constructed or decoded with only a reason receive `Unspecified`.
+
+The typed snapshot API returns `Unstable` with code `InvalidInput` for malformed rows or stays, duplicate IDs and edits targeting an unknown ID. Both `solve` and `solveResult` reject malformed problems, including duplicate IDs, with `SchemaError`.
 
 Set `maxPivots` on a problem or pass `compile(required, { maxPivots: 100 })` to lower the default limit of 10,000. Each optimization pass has its own budget, including feasibility checks during conflict reporting. A budget of zero permits solutions that require no pivots. Total work can span multiple passes.
 

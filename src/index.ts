@@ -1,7 +1,7 @@
 import { Data, Effect, Function, Option, Pipeable, Result, Schema } from "effect"
 import {
   Conflict,
-  type Constraint,
+  Constraint,
   pivotLimit,
   type Preference,
   Problem,
@@ -12,8 +12,13 @@ import { build, constrain, copy, optimize, type State } from "./tableau.js"
 
 export { Conflict, Constraint, Preference, Problem, Solution, Unstable } from "./model.js"
 
+type Change = Result.Result<System, Conflict | Unstable>
 export interface System extends Pipeable.Pipeable {
-  readonly add: (constraint: Constraint) => Result.Result<System, Conflict | Unstable>
+  readonly add: (constraint: Constraint) => Change
+  readonly remove: (id: string) => Change
+  readonly replace: (id: string, constraint: Constraint) => Change
+  readonly pin: (variable: string, value: number) => Change
+  readonly release: (variable: string) => Change
   readonly suggest: (stays: readonly Preference[]) => Result.Result<Solution, Unstable>
 }
 
@@ -27,14 +32,34 @@ function conflict(required: readonly Constraint[], maxPivots: number) {
       if (Option.isNone(reduced)) subset = without
       else i++
     }
-    return yield* Result.fail(new Conflict({ conflicts: subset.map((c) => c.label) }))
+    return yield* Result.fail(
+      new Conflict({
+        conflicts: subset.map((c) => c.label),
+        ids: subset.map((c) => c.id ?? c.label),
+      }),
+    )
   })
 }
 
+const validRules = Schema.is(Problem.fields.required)
+const validRule = Schema.is(Constraint)
+const validStays = Schema.is(Problem.fields.stays)
+const invalid = (reason: string) => Result.fail(new Unstable({ code: "InvalidInput", reason }))
+// A consistent free-variable order also makes solutions without stays
+// independent of the order in which coefficient keys were inserted.
+function own(c: Constraint): Constraint {
+  const keys = Object.keys(c.coefficients).sort().reverse()
+  return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
+}
+
 function snapshot(state: State, required: readonly Constraint[]): System {
-  return {
+  const has = (id: string) => typeof id === "string" && required.some((c) => c.id === id)
+  const system: System = {
     pipe: Pipeable.Prototype.pipe,
-    add(c) {
+    add(input) {
+      if (!validRule(input)) return invalid("Invalid constraint")
+      if (input.id !== undefined && has(input.id)) return invalid("Duplicate constraint ID " + input.id)
+      const c = own(input)
       return Result.gen(function* () {
         const next = copy(state)
         const rules = [...required, c]
@@ -42,7 +67,30 @@ function snapshot(state: State, required: readonly Constraint[]): System {
         return snapshot(next, rules)
       })
     },
+    remove(id) {
+      if (!has(id)) return invalid("Unknown constraint ID " + id)
+      return compileAtBudget(required.filter((c) => c.id !== id), state.maxPivots)
+    },
+    replace(id, input) {
+      if (!has(id)) return invalid("Unknown constraint ID " + id)
+      if (!validRule(input)) return invalid("Invalid constraint")
+      const next = { ...own(input), id }
+      return compileAtBudget(required.map((c) => (c.id === id ? next : c)), state.maxPivots)
+    },
+    pin(variable, value) {
+      return system.add({
+        id: "pin:" + variable,
+        label: variable + " pinned at " + value,
+        coefficients: { [variable]: 1 },
+        relation: "=",
+        rhs: value,
+      })
+    },
+    release(variable) {
+      return system.remove("pin:" + variable)
+    },
     suggest(stays) {
+      if (!validStays(stays)) return invalid("Invalid preferences")
       return Result.gen(function* () {
         const values = yield* optimize(copy(state), stays)
         for (const { coefficients, rhs, relation } of required) {
@@ -59,9 +107,10 @@ function snapshot(state: State, required: readonly Constraint[]): System {
       })
     },
   }
+  return system
 }
 
-function compileAtBudget(required: readonly Constraint[], maxPivots: number) {
+function compileAtBudget(required: readonly Constraint[], maxPivots: number): Change {
   return Result.gen(function* () {
     const state = yield* build(required, maxPivots)
     if (Option.isNone(state)) return yield* conflict(required, maxPivots)
@@ -79,8 +128,10 @@ export function compile(
 // Keep the unary overload last so Result.flatMap(compile) infers only solver errors.
 export function compile(required: readonly Constraint[]): Result.Result<System, Conflict | Unstable>
 export function compile(required: readonly Constraint[], options?: Pick<Problem, "maxPivots">) {
-  if (options?.maxPivots === undefined) return compileAtBudget(required, pivotLimit)
-  return Result.flatMap(decodeBudget(options.maxPivots), (budget) => compileAtBudget(required, budget))
+  if (!validRules(required)) return invalid("Invalid constraint or duplicate ID")
+  const rules = required.map(own)
+  if (options?.maxPivots === undefined) return compileAtBudget(rules, pivotLimit)
+  return Result.flatMap(decodeBudget(options.maxPivots), (budget) => compileAtBudget(rules, budget))
 }
 
 /** Add a hard constraint, leaving the original system unchanged. */
@@ -88,6 +139,30 @@ export const add: {
   (constraint: Constraint): (self: System) => Result.Result<System, Conflict | Unstable>
   (self: System, constraint: Constraint): Result.Result<System, Conflict | Unstable>
 } = Function.dual(2, (self: System, constraint: Constraint) => self.add(constraint))
+
+/** Remove the named rule from a new snapshot. */
+export const remove: {
+  (id: string): (self: System) => Change
+  (self: System, id: string): Change
+} = Function.dual(2, (self: System, id: string) => self.remove(id))
+
+/** Replace a rule in place in the ordering, keeping the original ID. */
+export const replace: {
+  (id: string, constraint: Constraint): (self: System) => Change
+  (self: System, id: string, constraint: Constraint): Change
+} = Function.dual(3, (self: System, id: string, constraint: Constraint) => self.replace(id, constraint))
+
+/** Add a required equality with ID `pin:<variable>`. */
+export const pin: {
+  (variable: string, value: number): (self: System) => Change
+  (self: System, variable: string, value: number): Change
+} = Function.dual(3, (self: System, variable: string, value: number) => self.pin(variable, value))
+
+/** Remove the required equality with ID `pin:<variable>`. */
+export const release: {
+  (variable: string): (self: System) => Change
+  (self: System, variable: string): Change
+} = Function.dual(2, (self: System, variable: string) => self.release(variable))
 
 /** Minimize weighted deviations from a fresh set of targets. */
 export const suggest: {
@@ -97,7 +172,7 @@ export const suggest: {
 
 export type EditOutcome = Data.TaggedEnum<{
   Accepted: { system: System; values: Solution }
-  Rejected: { system: System; conflicts: readonly string[] }
+  Rejected: { system: System; conflicts: readonly string[]; ids?: readonly string[] }
 }>
 export const EditOutcome = Data.taggedEnum<EditOutcome>()
 
@@ -120,7 +195,9 @@ export const tryEdit: {
   }).pipe(
     Result.orElse((error): Result.Result<EditOutcome, Unstable> =>
       error._tag === "Conflict"
-        ? Result.succeed(EditOutcome.Rejected({ system: self, conflicts: error.conflicts }))
+        ? Result.succeed(EditOutcome.Rejected({
+            system: self, conflicts: error.conflicts, ids: error.ids ?? error.conflicts,
+          }))
         : Result.fail(error),
     ),
   ),
@@ -132,7 +209,7 @@ const decode = Schema.decodeUnknownResult(Problem, { onExcessProperty: "error" }
 export function solveResult(input: unknown) {
   return Result.gen(function* () {
     const problem = yield* decode(input)
-    const system = yield* compileAtBudget(problem.required, problem.maxPivots ?? pivotLimit)
+    const system = yield* compileAtBudget(problem.required.map(own), problem.maxPivots ?? pivotLimit)
     return yield* system.suggest(problem.stays)
   })
 }
