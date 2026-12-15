@@ -75,6 +75,11 @@ story("reversing a divider leaves the displaced column in place through release 
     .send(M.Start({ row: "A", pointerId: 1, x: 100, y: 0 }))
     .send(M.Move({ pointerId: 1, x: 300, y: 0 }))
   assert.deepEqual(s.model.frame.values, { Awidth: 296, Bwidth: 240, Cwidth: 80 })
+  assert.deepEqual(s.model.frame.problem.stays, [
+    { variable: "Awidth", target: 370, strength: "strong", weight: 1 },
+    { variable: "Bwidth", target: 298, strength: "weak", weight: 1 },
+    { variable: "Cwidth", target: 148, strength: "weak", weight: 2 },
+  ])
   replay(s.model.frame)
 
   s.send(M.Move({ pointerId: 1, x: 130, y: 0 })).send(M.End({ pointerId: 1 }))
@@ -85,7 +90,9 @@ story("reversing a divider leaves the displaced column in place through release 
 
   // Execute the actual View code snippet, including its imports and priority levels.
   const code = source(released.problem)
-  assert.match(code, /strength: "strong"/)
+  assert.match(code, /variable: "Awidth", target: 200, strength: "strong", weight: 1/)
+  assert.match(code, /variable: "Bwidth", target: 240, strength: "weak", weight: 1/)
+  assert.match(code, /variable: "Cwidth", target: 80, strength: "weak", weight: 2/)
   const output = execFileSync(process.execPath, ["--input-type=module-typescript"], {
     input: "console.log = value => process.stdout.write(JSON.stringify(value))\n" + code,
     encoding: "utf8",
@@ -96,6 +103,21 @@ story("reversing a divider leaves the displaced column in place through release 
     .send(M.Move({ pointerId: 2, x: 80, y: 0 }))
     .send(M.End({ pointerId: 2 }))
   assert.deepEqual(s.model.frame.values, { Awidth: 200, Bwidth: 316, Cwidth: 100 })
+  replay(s.model.frame)
+})
+
+story("a failed pointer update keeps the session and drawing available for retry", (s) => {
+  const x = -Number.MAX_VALUE
+  s.send(M.Start({ row: "A", pointerId: 1, x, y: 0 }))
+  const { frame, drag } = s.model
+  // The two finite pointer positions overflow when subtracted.
+  s.send(M.Move({ pointerId: 1, x: Number.MAX_VALUE, y: 12 }))
+  assert.ok(s.model.error)
+  assert.equal(s.model.frame, frame)
+  assert.equal(s.model.drag, drag)
+  s.send(M.Move({ pointerId: 1, x, y: 12 }))
+  assert.equal(s.model.error, "")
+  assert.equal(s.model.frame.values.Ay, 76)
   replay(s.model.frame)
 })
 
@@ -177,16 +199,22 @@ for (const example of Example.literals) {
     const layout = s.model.frame.layout
     s.send(M.Start({ row: "A", x: 0, y: 0, pointerId: 1 }))
     for (const x of [10, 900, 20]) {
+      const previous = s.model.drag!.session
       s.send(M.Move({ x, y: 10, pointerId: 1 }))
       assert.equal(s.model.error, "")
       assert.equal(s.model.frame.layout, layout)
+      assert.notEqual(s.model.drag!.session, previous)
+      assert.equal(s.model.frame.values, s.model.drag!.session.values)
+      assert.ok(Schema.is(Model)(s.model))
       const strong = s.model.frame.problem.stays.filter((stay) => stay.strength === "strong")
       assert.deepEqual(strong.map((stay) => stay.variable), examples[example].fields.map((f) => "A" + f))
       replay(s.model.frame)
     }
-    s.send(M.End({ pointerId: 1 })).send(M.Lock({ row: "A" }))
+    s.send(M.End({ pointerId: 1 }))
+    const released = s.model.frame.layout
+    s.send(M.Lock({ row: "A" }))
     const locked = s.model.frame.layout
-    assert.notEqual(locked.system, layout.system)
+    assert.notEqual(locked.system, released.system)
     s.send(M.Toggle({ rule: examples[example].defaults[0] }))
     const changed = s.model.frame.layout
     assert.notEqual(changed.system, locked.system)

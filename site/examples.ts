@@ -34,7 +34,7 @@ export const examples = {
 } as const
 
 // Keep the reusable rules separate from the one-off equality in a numeric replay.
-class Layout {
+export class Layout {
   readonly required: readonly C.Constraint[]
   readonly system: C.System
 
@@ -122,23 +122,43 @@ export function refresh(settings: Settings) {
   )
 }
 
-// Pointer targets are preferences. Numeric entries must be exact, so a rejected
-// entry can explain the conflict without replacing the last feasible drawing.
-export function fit(model: Settings & { layout: Layout }, targets: C.Solution = {}, exact?: C.Constraint) {
-  const { rows, fields } = examples[model.example]
-  const stays = rows.flatMap((row) =>
-    fields.map((field): C.Preference => {
+function preferences(example: Example, values: C.Solution, targets: C.Solution) {
+  const { rows, fields } = examples[example]
+  const variables: C.Preference[] = []
+  const trackingStays: C.Preference[] = []
+  for (const row of rows) {
+    for (const field of fields) {
       const variable = row + field
       const target = targets[variable]
-      if (target !== undefined) return { variable, target, strength: "strong", weight: 1 }
-      return {
+      if (target !== undefined) variables.push({ variable, target, strength: "strong", weight: 1 })
+      else trackingStays.push({
         variable,
-        target: model.values[variable],
+        target: values[variable],
         strength: "weak",
         weight: field === "width" && row !== "B" ? 2 : 1,
-      }
-    }),
-  )
+      })
+    }
+  }
+  return { variables, trackingStays }
+}
+
+export function beginDrag(frame: Frame, row: string) {
+  const targets = Object.fromEntries(examples[frame.example].fields.map((field) => {
+    const variable = row + field
+    return [variable, frame.values[variable]]
+  }))
+  return frame.layout.system.beginEdit(preferences(frame.example, frame.values, targets))
+}
+
+// Replay the targets used for this solve, before tracking advances to the new values.
+export function replayStays(example: Example, previous: C.Solution, targets: C.Solution) {
+  const { variables, trackingStays } = preferences(example, previous, targets)
+  return [...variables, ...trackingStays]
+}
+
+// Keyboard and numeric edits are one-shot. A numeric equality belongs only to its replay.
+export function fit(model: Settings & { layout: Layout }, targets: C.Solution = {}, exact?: C.Constraint) {
+  const stays = replayStays(model.example, model.values, targets)
   const { required, system } = model.layout
   return Result.gen(function* () {
     if (exact) {

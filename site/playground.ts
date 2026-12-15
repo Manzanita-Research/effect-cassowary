@@ -1,9 +1,13 @@
 import { Effect, Result, Schema as S } from "effect"
 import { Command, UiSchema } from "effect/ui"
-import { fit, Frame, initial, Example, refresh, toggle } from "./examples.ts"
+import type { EditSession, Unstable, Conflict } from "@manzanita/effect-cassowary"
+import { beginDrag, fit, Frame, initial, Example, Layout, refresh, replayStays, toggle } from "./examples.ts"
 
 const pointer = { x: S.Number, y: S.Number, pointerId: S.Number }
-const Drag = S.Struct({ ...pointer, row: S.String, before: Frame })
+const Session = S.declare((u): u is EditSession =>
+  typeof u === "object" && u !== null && "suggestValues" in u && "endEdit" in u && "values" in u,
+)
+const Drag = S.Struct({ ...pointer, row: S.String, before: Frame, session: Session })
 const Draft = S.Struct({ variable: S.String, text: S.String })
 export const Model = S.Struct({
   frame: Frame,
@@ -43,18 +47,18 @@ export function start(example: Example): Model {
   return { frame: initial(example), drag: null, draft: null, error: "", code: false, copy: "" }
 }
 
-function apply(model: Model, result: ReturnType<typeof fit>, drag: Model["drag"] = null): Model {
-  if (Result.isFailure(result)) {
-    const failure = result.failure
-    const error =
-      failure._tag === "Conflict" ? "Conflict — " + failure.conflicts.join(" · ") : failure.reason
-    return { ...model, error, draft: null, copy: "" }
-  }
-  return { ...model, frame: result.success, drag, draft: null, error: "", copy: "" }
+function reject(model: Model, failure: Conflict | Unstable): Model {
+  const error =
+    failure._tag === "Conflict" ? "Conflict — " + failure.conflicts.join(" · ") : failure.reason
+  return { ...model, error, draft: null, copy: "" }
 }
 
-function move(model: Model, base: Frame, row: string, dx: number, dy: number): Model {
-  if (base.locks.includes(row)) return model
+function apply(model: Model, result: ReturnType<typeof fit>): Model {
+  if (Result.isFailure(result)) return reject(model, result.failure)
+  return { ...model, frame: result.success, drag: null, draft: null, error: "", copy: "" }
+}
+
+function targets(base: Frame, row: string, dx: number, dy: number) {
   const v = base.values
   const target: Record<string, number> = {}
   if (base.example === "split") {
@@ -64,8 +68,14 @@ function move(model: Model, base: Frame, row: string, dx: number, dy: number): M
     target[row + "x"] = Math.round(v[row + "x"] + dx)
     if (base.example === "quad") target[row + "y"] = Math.round(v[row + "y"] + dy)
   }
-  // Deltas start at pointerdown, while stays follow each successful move.
-  return apply(model, fit(model.frame, target), model.drag)
+  return target
+}
+
+function release(model: Model): Model {
+  const { drag, frame } = model
+  if (!drag) return model
+  const layout = new Layout(frame.layout.required, drag.session.endEdit())
+  return { ...model, frame: { ...frame, layout }, drag: null }
 }
 
 export function update(m: Model, msg: Msg): Model {
@@ -98,22 +108,39 @@ export function update(m: Model, msg: Msg): Model {
         ),
       )
     }
-    case "Start":
-      return drag ? m : { ...m, drag: { ...msg, before: frame }, error: "", draft: null }
-    case "Move":
-      return drag?.pointerId === msg.pointerId
-        ? move(m, drag.before, drag.row, msg.x - drag.x, msg.y - drag.y)
-        : m
+    case "Start": {
+      if (drag || frame.locks.includes(msg.row)) return m
+      const edit = beginDrag(frame, msg.row)
+      if (Result.isFailure(edit)) return reject(m, edit.failure)
+      return { ...m, drag: { ...msg, before: frame, session: edit.success }, error: "", draft: null }
+    }
+    case "Move": {
+      if (!drag || drag.pointerId !== msg.pointerId) return m
+      const target = targets(drag.before, drag.row, msg.x - drag.x, msg.y - drag.y)
+      const edit = drag.session.suggestValues(target)
+      if (Result.isFailure(edit)) return reject(m, edit.failure)
+      const stays = replayStays(frame.example, drag.session.values, target)
+      const problem = { required: frame.layout.required, stays }
+      return {
+        ...m,
+        frame: { ...frame, values: edit.success.values, problem },
+        drag: { ...drag, session: edit.success },
+        error: "",
+        copy: "",
+      }
+    }
     case "End":
-      return drag?.pointerId === msg.pointerId ? { ...m, drag: null } : m
+      return drag?.pointerId === msg.pointerId ? release(m) : m
     case "Nudge":
-      return move(m, frame, msg.row, msg.dx, msg.dy)
+      return drag || frame.locks.includes(msg.row)
+        ? m
+        : apply(m, fit(frame, targets(frame, msg.row, msg.dx, msg.dy)))
     case "Cancel":
       return { ...m, frame: drag?.before ?? frame, draft: null, drag: null, error: "" }
     case "Dismiss":
       return { ...m, error: "" }
     case "Code":
-      return { ...m, code: !m.code, copy: "", drag: null }
+      return { ...release(m), code: !m.code, copy: "" }
     case "Copy":
       return m
     case "Copied":
