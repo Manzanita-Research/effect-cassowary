@@ -61,7 +61,7 @@ function own(c: Rule): Rule {
   return { ...c, coefficients: Object.fromEntries(keys.map((k) => [k, c.coefficients[k]])) }
 }
 
-function snapshot(state: State, rules: readonly Rule[]): System {
+function snapshot(state: State, rules: readonly Rule[], trackingStays: readonly Preference[] = []): System {
   const has = (id: string) => typeof id === "string" && rules.some((c) => c.id === id)
   // Canonical insertion order keeps a tied optimum independent of soft
   // rule order. The copied coefficient keys are already in a stable order.
@@ -80,22 +80,22 @@ function snapshot(state: State, rules: readonly Rule[]): System {
       const c = own(input)
       return Result.gen(function* () {
         const updated = [...rules, c]
-        if (isSoft(c)) return snapshot(state, updated)
+        if (isSoft(c)) return snapshot(state, updated, trackingStays)
         const next = copy(state)
         if (!(yield* constrain(next, c)))
           return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
-        return snapshot(next, updated)
+        return snapshot(next, updated, trackingStays)
       })
     },
     remove(id) {
       if (!has(id)) return invalid("Unknown constraint ID " + id)
-      return compileAtBudget(rules.filter((c) => c.id !== id), state.maxPivots)
+      return compileAtBudget(rules.filter((c) => c.id !== id), state.maxPivots, trackingStays)
     },
     replace(id, input) {
       if (!has(id)) return invalid("Unknown constraint ID " + id)
       if (!validRule(input)) return invalid("Invalid constraint")
       const next = { ...own(input), id }
-      return compileAtBudget(rules.map((c) => (c.id === id ? next : c)), state.maxPivots)
+      return compileAtBudget(rules.map((c) => (c.id === id ? next : c)), state.maxPivots, trackingStays)
     },
     pin(variable, value) {
       return system.add({
@@ -132,12 +132,14 @@ function snapshot(state: State, rules: readonly Rule[]): System {
   return system
 }
 
-function compileAtBudget(rules: readonly Rule[], maxPivots: number): Change {
+function compileAtBudget(
+  rules: readonly Rule[], maxPivots: number, trackingStays: readonly Preference[] = [],
+): Change {
   return Result.gen(function* () {
     const required = rules.filter((r) => !isSoft(r))
     const state = yield* build(required, maxPivots)
     if (Option.isNone(state)) return yield* conflict(required, maxPivots)
-    return snapshot(state.value, rules)
+    return snapshot(state.value, rules, trackingStays)
   })
 }
 
