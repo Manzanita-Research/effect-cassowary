@@ -49,8 +49,9 @@ const validRequired = Schema.is(Constraint)
 const validRules = Schema.is(Problem.fields.required)
 const validSoft = Schema.is(SoftConstraint)
 const isSoft = (rule: Rule): rule is SoftConstraint => "weight" in rule
-const validWeight = (rule: Rule) => !(isSoft(rule) || "strength" in rule) || validSoft(rule)
-const validRule = (rule: Rule) => validRequired(rule) && validWeight(rule)
+// A malformed soft rule must never fall back to a required constraint.
+const validPenalty = (rule: Rule) => (isSoft(rule) || "strength" in rule) ? validSoft(rule) : true
+const validRule = (rule: Rule) => validRequired(rule) && validPenalty(rule)
 const validStays = Schema.is(Problem.fields.stays)
 const invalid = (reason: string) => Result.fail(new Unstable({ code: "InvalidInput", reason }))
 // A consistent free-variable order also makes solutions without stays
@@ -62,7 +63,15 @@ function own(c: Rule): Rule {
 
 function snapshot(state: State, rules: readonly Rule[]): System {
   const has = (id: string) => typeof id === "string" && rules.some((c) => c.id === id)
-  const soft = rules.filter(isSoft)
+  // Canonical insertion order keeps a tied optimum independent of soft
+  // rule order. The copied coefficient keys are already in a stable order.
+  const soft = rules.filter(isSoft).sort((a, b) => {
+    const order = a.rhs - b.rhs || a.weight - b.weight
+    if (order) return order
+    const left = JSON.stringify([a.coefficients, a.relation, a.strength ?? "weak"])
+    const right = JSON.stringify([b.coefficients, b.relation, b.strength ?? "weak"])
+    return left < right ? -1 : left > right ? 1 : 0
+  })
   const system: System = {
     pipe: Pipeable.Prototype.pipe,
     add(input) {
@@ -73,7 +82,8 @@ function snapshot(state: State, rules: readonly Rule[]): System {
         const updated = [...rules, c]
         if (isSoft(c)) return snapshot(state, updated)
         const next = copy(state)
-        if (!(yield* constrain(next, c))) return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
+        if (!(yield* constrain(next, c)))
+          return yield* conflict(updated.filter((r) => !isSoft(r)), state.maxPivots)
         return snapshot(next, updated)
       })
     },
@@ -104,12 +114,12 @@ function snapshot(state: State, rules: readonly Rule[]): System {
       return Result.gen(function* () {
         const values = yield* optimize(copy(state), stays, soft)
         for (const rule of rules) {
-          if (isSoft(rule)) continue
           const { coefficients, rhs, relation } = rule
           const lhs = Object.entries(coefficients).reduce((v, [k, n]) => v + n * values[k], 0)
           const delta = lhs - rhs
           if (!Number.isFinite(delta))
             return yield* Result.fail(new Unstable({ code: "NonFinite", reason: "Non-finite residual" }))
+          if (isSoft(rule)) continue
           if ((relation !== "<=" && delta < -1e-7) || (relation !== ">=" && delta > 1e-7))
             return yield* Result.fail(
               new Unstable({ code: "PrecisionLoss", reason: "Required constraint lost precision" }),
@@ -141,7 +151,7 @@ export function compile(
 // Keep the unary overload last so Result.flatMap(compile) infers only solver errors.
 export function compile(input: readonly Rule[]): Result.Result<System, Conflict | Unstable>
 export function compile(input: readonly Rule[], options?: Pick<Problem, "maxPivots">) {
-  if (!validRules(input) || !input.every(validWeight))
+  if (!validRules(input) || !input.every(validPenalty))
     return invalid("Invalid constraint or duplicate ID")
   const rules = input.map(own)
   if (options?.maxPivots === undefined) return compileAtBudget(rules, pivotLimit)

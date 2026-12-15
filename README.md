@@ -133,11 +133,11 @@ const revisions = Result.gen(function* () {
 
 Conflicts and rejected edits include `ids` in the same order as `conflicts`. An unnamed rule contributes its label. Older serialized errors can omit `ids`.
 
-When weighted costs tie at all three strengths, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with preferences participate in this tie-break. All strengths and the tie-break share one pivot budget.
+When weighted costs tie at all three strengths, the solver chooses the lowest value for the first preferred variable in name order, then the next, within floating-point tolerance. For example, if both targets are zero with equal weights, `x + y = 10`, `x ≥ 3` and `y ≥ 2` give `x = 3` and `y = 7`. Only variables with stays or single-variable soft equations participate in this tie-break. All strengths and the tie-break share one pivot budget.
 
 ## Prefer a ratio or a bound
 
-Give two columns 30 units and aim for a 2∶1 split. The gap has room for at most 6 units, so it falls 2 short of the preferred minimum.
+Using the repository build and imports from the first example, give two columns 30 units and aim for a 2∶1 split. The gap has room for at most 6 units, so it falls 2 short of the preferred minimum.
 
 ```ts
 const columns = {

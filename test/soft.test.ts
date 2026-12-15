@@ -108,3 +108,46 @@ test("soft optimization respects the snapshot pivot limit and reports non-finite
   assert.ok(Result.isFailure(overflow) && overflow.failure instanceof C.Unstable)
   assert.equal(overflow.failure.code, "NonFinite")
 })
+
+test("soft ties survive permutations without minimizing unbounded variables", () => {
+  const low = { ...minimum, relation: "=" as const, rhs: 1 }
+  const high = { ...low, id: "high", rhs: 10 }
+  for (const soft of [[low, high], [high, low]]) {
+    assert.deepEqual(Result.getOrThrow(C.solveResult({ required: [cap], soft, stays: [] })), { gap: 1 })
+  }
+  const range = [minimum, { ...minimum, id: "max", relation: "<=", rhs: 12 }]
+  const fit = (soft: unknown) => Result.getOrThrow(C.solveResult({ required: [], soft, stays: [] }))
+  assert.deepEqual(fit(range), fit(range.toReversed()))
+  assert.deepEqual(fit([{ ...minimum, relation: "<=" }]), { gap: 8 })
+})
+
+test("mixed soft objectives agree with exhaustive search at every strength", () => {
+  // With y = 6 - x the breakpoints below are all integral.
+  const required = [
+    { ...cap, coefficients: { x: 1, y: 1 }, relation: "=", rhs: 6 },
+    { ...cap, id: "min", coefficients: { x: 1 }, relation: ">=", rhs: 0 },
+    { ...cap, id: "max", coefficients: { x: 1 } },
+  ] satisfies C.Constraint[]
+  for (const limit of [0, 2, 4, 6]) {
+    for (const floor of [0, 2, 4, 6]) {
+      for (const target of [-4, 0, 4]) {
+        const soft = [
+          { ...minimum, coefficients: { x: 1 }, rhs: floor, strength: "strong" },
+          { ...minimum, id: "upper", coefficients: { x: 1 }, relation: "<=", rhs: limit, strength: "strong" },
+          { ...ratio, coefficients: { x: 1, y: -1 }, rhs: target, strength: "medium" },
+        ] satisfies C.SoftConstraint[]
+        const stays = [
+          { variable: "x", target: 5, weight: 4, strength: "medium" },
+          { variable: "y", target: 3, weight: 100 },
+        ] satisfies C.Preference[]
+        const strong = (x: number) => Math.max(0, floor - x) + Math.max(0, x - limit)
+        const medium = (x: number) => 2 * Math.abs(2 * x - 6 - target) + 4 * Math.abs(x - 5)
+        const weak = (x: number) => 100 * Math.abs(6 - x - 3)
+        const [x] = [0, 1, 2, 3, 4, 5, 6].sort((a, b) =>
+          strong(a) - strong(b) || medium(a) - medium(b) || weak(a) - weak(b) || a - b,
+        )
+        assert.deepEqual(Result.getOrThrow(C.solveResult({ required, soft, stays })), { x, y: 6 - x })
+      }
+    }
+  }
+})
