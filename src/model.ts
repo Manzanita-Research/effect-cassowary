@@ -17,23 +17,31 @@ export const Preference = S.Struct({
 })
 export interface Preference extends S.Schema.Type<typeof Preference> {}
 
+export const SoftConstraint = S.Struct({
+  ...Constraint.fields,
+  weight: Preference.fields.weight,
+})
+export interface SoftConstraint extends S.Schema.Type<typeof SoftConstraint> {}
+export type Rule = Constraint | SoftConstraint
+
+function uniqueIds(rows: readonly Constraint[]) {
+  const ids = new Set<string>()
+  for (const { id } of rows) {
+    if (id === undefined) continue
+    if (ids.has(id)) return "Duplicate constraint ID " + id
+    ids.add(id)
+  }
+  return true
+}
+
 export const pivotLimit = 10_000
 export const Problem = S.Struct({
-  required: S.Array(Constraint).check(
-    S.makeFilter((rows) => {
-      const ids = new Set<string>()
-      for (const { id } of rows) {
-        if (id === undefined) continue
-        if (ids.has(id)) return "Duplicate constraint ID " + id
-        ids.add(id)
-      }
-      return true
-    }),
-  ),
+  required: S.Array(Constraint).check(S.makeFilter(uniqueIds)),
+  soft: S.optionalKey(S.Array(SoftConstraint)),
   stays: S.Array(Preference),
   /** Maximum pivots per optimization pass, including feasibility checks. */
   maxPivots: S.optionalKey(S.Int.check(S.isBetween({ minimum: 0, maximum: pivotLimit }))),
-})
+}).check(S.makeFilter(({ required, soft }) => soft ? uniqueIds([...required, ...soft]) : true))
 export interface Problem extends S.Schema.Type<typeof Problem> {}
 
 export const Solution = S.Record(S.String, S.Finite)
