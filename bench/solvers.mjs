@@ -105,7 +105,11 @@ export function kiwiSolver({ required, pin, invalid }) {
   }
   function read(solver) {
     solver.updateVariables()
-    return Object.fromEntries(Array.from(variables, ([k, v]) => [k, v.value()]))
+    // Both engines return a new record of the layout's width, gap and
+    // edge values. Avoid charging Kiwi for temporary key/value arrays.
+    const values = {}
+    for (const [name, v] of variables) values[name] = v.value()
+    return values
   }
   return {
     name: "Kiwi",

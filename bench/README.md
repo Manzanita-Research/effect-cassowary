@@ -76,7 +76,9 @@ A failed check stops the run.
   solution record for every variable. Registration, the initial solve and
   preparation of all eight native inputs precede each trace. The preflight
   checks that initial solution and runs the same updates as the timer.
-  Kiwi includes `updateVariables` and conversion to a record.
+  Kiwi includes `updateVariables` and a loop writing values directly to a
+  fresh record. Earlier results used `Array.from` and `Object.fromEntries`
+  for this conversion, adding an allocation per variable.
 - **add** inserts the feasible hard equality width = 10. **remove** deletes
   it from a prepared pinned system. Both time just the hard change, without
   a preference pass or solution read.
