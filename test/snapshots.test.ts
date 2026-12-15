@@ -89,7 +89,7 @@ test("malformed inputs and unknown IDs cannot change an existing system", () => 
   }
 })
 
-test("rebuilding and releasing respect the original pivot budget", () => {
+test("named changes respect the original pivot budget", () => {
   const base = Result.getOrThrow(C.compile([floor("a", 0), floor("b", 0)], { maxPivots: 0 }))
   const pinned = Result.getOrThrow(base.pin("x", 0))
   const higher = [{ ...stays[0], target: 8 }]

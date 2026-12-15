@@ -1,6 +1,6 @@
 import { Function, Pipeable, Result, Schema } from "effect"
 import type { System } from "./index.js"
-import { invalid, Preference, Solution, type Rule, type Unstable } from "./model.js"
+import { invalid, type Conflict, Preference, Solution, type Rule, type Unstable } from "./model.js"
 import { startEdit, type EditHandle, type State } from "./tableau.js"
 
 export const EditOptions = Schema.Struct({
@@ -27,19 +27,32 @@ export interface EditSession extends Pipeable.Pipeable {
   readonly values: Solution
   /** Change one or more registered targets together, leaving this snapshot usable. */
   readonly suggestValues: (targets: Solution) => Update
-  /** Release edit variables and keep tracking stays for the next session. */
+  /** Revise a named rule without releasing any edit targets. */
+  readonly remove: (id: string) => Result.Result<EditSession, Conflict | Unstable>
+  readonly replace: (id: string, rule: Rule) => Result.Result<EditSession, Conflict | Unstable>
+  /** Release edit variables and keep rule revisions and tracking stays. */
   readonly endEdit: () => System
 }
 
 const validOptions = Schema.is(EditOptions)
 const validTargets = Schema.is(Solution)
 
+// The required basis and the optimized session must use the very same
+// validated, owned replacement, including its original ID.
+export interface Snapshot {
+  readonly system: System
+  readonly release: (stays: readonly Preference[]) => System
+  readonly revise: (id: string, ...change: [] | [Rule]) => Result.Result<
+    { source: Snapshot; replacement: Rule | undefined }, Conflict | Unstable
+  >
+}
+
 export function createSession(
   state: State,
   rules: readonly Rule[],
   options: EditOptions,
   inherited: readonly Preference[],
-  release: (stays: readonly Preference[]) => System,
+  source: Snapshot,
 ): Update {
   if (!validOptions(options)) return invalid("Invalid edit preferences or duplicate edit variable")
   const { variables, stays = [], trackingStays = inherited } = options
@@ -49,18 +62,30 @@ export function createSession(
   const tracking = trackingStays.map((stay) => ({ ...stay }))
   const offset = variables.length + stays.length
   return Result.map(startEdit(state, [...variables, ...stays, ...tracking], rules), (handle) =>
-    session({ indices, tracking, offset, release }, handle))
+    session({ indices, tracking, offset, source }, handle))
 }
 
 interface Registration {
   readonly indices: ReadonlyMap<string, number>
   readonly tracking: readonly Preference[]
   readonly offset: number
-  readonly release: (stays: readonly Preference[]) => System
+  readonly source: Snapshot
 }
 
 function session(registration: Registration, handle: EditHandle): EditSession {
-  const { indices, tracking, offset, release } = registration
+  const { indices, tracking, offset, source } = registration
+  function capture(changes: Map<number, number>) {
+    for (const [i, stay] of tracking.entries()) changes.set(offset + i, handle.values[stay.variable])
+    return changes
+  }
+  function revise(id: string, ...change: [] | [Rule]) {
+    return Result.gen(function* () {
+      const revised = yield* source.revise(id, ...change)
+      const current = tracking.length ? yield* handle.update(capture(new Map())) : handle
+      const next = yield* current.revise(id, revised.replacement)
+      return session({ ...registration, source: revised.source }, next)
+    })
+  }
   return Object.freeze<EditSession>({
     pipe: Pipeable.Prototype.pipe,
     values: handle.values,
@@ -74,11 +99,11 @@ function session(registration: Registration, handle: EditHandle): EditSession {
       }
       // The immutable solution is this session's stay targets. Apply them
       // alongside the next edit so the whole move shares one pivot budget.
-      for (const [i, stay] of tracking.entries())
-        changes.set(offset + i, handle.values[stay.variable])
-      return Result.map(handle.update(changes), (next) => session(registration, next))
+      return Result.map(handle.update(capture(changes)), (next) => session(registration, next))
     },
-    endEdit: () => release(tracking.map((stay) => ({ ...stay, target: handle.values[stay.variable] }))),
+    remove: (id) => revise(id),
+    replace: (id, input) => revise(id, input),
+    endEdit: () => source.release(tracking.map((stay) => ({ ...stay, target: handle.values[stay.variable] }))),
   })
 }
 
